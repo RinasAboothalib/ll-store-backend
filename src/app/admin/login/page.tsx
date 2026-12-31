@@ -1,6 +1,6 @@
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
-import { LoginView } from '@/components/LoginView';
+import { SignIn1 } from '@/components/ui/modern-stunning-sign-in';
 import { getAuthStatusForToken, SESSION_COOKIE_NAME } from '@/lib/serverAuth';
 
 export const dynamic = 'force-dynamic';
@@ -14,5 +14,5 @@ export default async function AdminLoginPage() {
     redirect('/admin/dashboard');
   }
 
-  return <LoginView authStatus={status} />;
+  return <SignIn1 authStatus={status} />;
 }
