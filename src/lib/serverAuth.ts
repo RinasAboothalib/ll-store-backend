@@ -150,11 +150,7 @@ export async function deleteSession(rawToken: string | undefined): Promise<void>
   }
 }
 
-export async function getAuthenticatedUser(request: NextRequest): Promise<AuthUser | null> {
-  const cookieToken = request.cookies.get(SESSION_COOKIE_NAME)?.value;
-  const authHeader = request.headers.get('authorization');
-  const bearerToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : undefined;
-  const rawToken = cookieToken || bearerToken;
+export async function verifySessionToken(rawToken: string | undefined): Promise<AuthUser | null> {
   if (!rawToken) return null;
 
   const tokenHash = hashToken(rawToken);
@@ -197,10 +193,17 @@ export async function getAuthenticatedUser(request: NextRequest): Promise<AuthUs
   return null;
 }
 
-export async function getAuthStatus(
-  request: NextRequest
+export async function getAuthenticatedUser(request: NextRequest): Promise<AuthUser | null> {
+  const cookieToken = request.cookies.get(SESSION_COOKIE_NAME)?.value;
+  const authHeader = request.headers.get('authorization');
+  const bearerToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : undefined;
+  return verifySessionToken(cookieToken || bearerToken);
+}
+
+export async function getAuthStatusForToken(
+  rawToken: string | undefined
 ): Promise<AuthStatus & { configured: boolean; source: 'env' | 'database' | 'memory' }> {
-  const user = await getAuthenticatedUser(request);
+  const user = await verifySessionToken(rawToken);
   const envCreds = getEnvCredentials();
   const persisted = await getPersistedCredential();
   const configured = Boolean(envCreds || persisted);
@@ -218,6 +221,15 @@ export async function getAuthStatus(
     user,
     hasEnvCredentials: Boolean(envCreds),
   };
+}
+
+export async function getAuthStatus(
+  request: NextRequest
+): Promise<AuthStatus & { configured: boolean; source: 'env' | 'database' | 'memory' }> {
+  const cookieToken = request.cookies.get(SESSION_COOKIE_NAME)?.value;
+  const authHeader = request.headers.get('authorization');
+  const bearerToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : undefined;
+  return getAuthStatusForToken(cookieToken || bearerToken);
 }
 
 export async function verifyAdminLogin(username: string, password: string): Promise<boolean> {
@@ -311,16 +323,42 @@ export function clearFailedLogins(ip: string): void {
   getRateLimits().delete(ip);
 }
 
-export function buildSessionCookieOptions(request: NextRequest) {
+export function verifySameOriginMutation(request: NextRequest): boolean {
+  const authHeader = request.headers.get('authorization');
+  if (authHeader?.startsWith('Bearer ')) {
+    return true;
+  }
+
+  const origin = request.headers.get('origin');
+  if (!origin) {
+    return true;
+  }
+
+  const expectedHost =
+    request.headers.get('x-forwarded-host')?.split(',')[0].trim() ||
+    request.headers.get('host');
+  if (!expectedHost) {
+    return false;
+  }
+
+  try {
+    return new URL(origin).host === expectedHost;
+  } catch {
+    return false;
+  }
+}
+
+export function buildSessionCookieOptions(request: NextRequest, maxAgeSec?: number) {
   const isHttps =
     request.nextUrl.protocol === 'https:' ||
     request.headers.get('x-forwarded-proto') === 'https';
 
   return {
     httpOnly: true,
-    sameSite: 'lax' as const,
+    sameSite: isHttps ? ('none' as const) : ('lax' as const),
     path: '/',
-    maxAge: Math.floor(SESSION_TTL_MS / 1000),
-    secure: process.env.NODE_ENV === 'production' && isHttps,
+    maxAge: maxAgeSec ?? Math.floor(SESSION_TTL_MS / 1000),
+    secure: isHttps,
+    ...(isHttps ? { partitioned: true } : {}),
   };
 }

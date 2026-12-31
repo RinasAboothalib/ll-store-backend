@@ -1,10 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { changeAdminPassword, getAuthenticatedUser } from '@/lib/serverAuth';
+import {
+  changeAdminPassword,
+  getAuthenticatedUser,
+  verifySameOriginMutation,
+} from '@/lib/serverAuth';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(request: NextRequest) {
   try {
+    if (!verifySameOriginMutation(request)) {
+      return NextResponse.json({ error: 'Cross-site request blocked.' }, { status: 403 });
+    }
+
     const user = await getAuthenticatedUser(request);
     if (!user) {
       return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });

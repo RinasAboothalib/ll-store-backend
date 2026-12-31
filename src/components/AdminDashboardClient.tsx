@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   ExternalLink,
   FolderTree,
@@ -15,7 +16,6 @@ import {
 } from 'lucide-react';
 import { BulkImportModal } from '@/components/BulkImportModal';
 import { CategoriesView } from '@/components/CategoriesView';
-import { LoginView } from '@/components/LoginView';
 import { OverviewView } from '@/components/OverviewView';
 import { ProductEditor } from '@/components/ProductEditor';
 import { ProductsView } from '@/components/ProductsView';
@@ -28,7 +28,6 @@ import {
 } from '@/lib/catalogRepository';
 import type {
   AdminTab,
-  AuthStatus,
   AuthUser,
   CatalogState,
   Category,
@@ -43,11 +42,15 @@ interface ToastState {
   tone: 'ok' | 'err';
 }
 
-export function AdminDashboardClient() {
-  const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
-  const [loadingAuth, setLoadingAuth] = useState(true);
+interface AdminDashboardClientProps {
+  initialUser: AuthUser;
+}
+
+export function AdminDashboardClient({ initialUser }: AdminDashboardClientProps) {
+  const router = useRouter();
+  const [user] = useState<AuthUser>(initialUser);
   const [catalog, setCatalog] = useState<CatalogState>(() => loadLocalCatalog());
-  const [loadingCatalog, setLoadingCatalog] = useState(false);
+  const [loadingCatalog, setLoadingCatalog] = useState(true);
   const [syncing, setSyncing] = useState(false);
 
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
@@ -67,6 +70,11 @@ export function AdminDashboardClient() {
     setLoadingCatalog(true);
     try {
       const res = await fetch('/api/admin/catalog', { cache: 'no-store' });
+      if (res.status === 401) {
+        router.replace('/admin/login');
+        router.refresh();
+        return;
+      }
       if (!res.ok) return;
       const data = (await res.json()) as CatalogState;
       if (data && Array.isArray(data.products)) {
@@ -78,35 +86,10 @@ export function AdminDashboardClient() {
     } finally {
       setLoadingCatalog(false);
     }
-  }, []);
+  }, [router]);
 
   useEffect(() => {
-    let active = true;
-    (async () => {
-      try {
-        const res = await fetch('/api/auth/status', { cache: 'no-store' });
-        const status = (await res.json()) as AuthStatus;
-        if (!active) return;
-        setAuthStatus(status);
-        if (status.authenticated) {
-          await fetchCatalogFromServer();
-        }
-      } catch {
-        if (active) {
-          setAuthStatus({
-            authenticated: false,
-            needsSetup: false,
-            user: null,
-            hasEnvCredentials: false,
-          });
-        }
-      } finally {
-        if (active) setLoadingAuth(false);
-      }
-    })();
-    return () => {
-      active = false;
-    };
+    void fetchCatalogFromServer();
   }, [fetchCatalogFromServer]);
 
   const persistCatalog = useCallback(
@@ -125,6 +108,11 @@ export function AdminDashboardClient() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(updated),
         });
+        if (res.status === 401) {
+          router.replace('/admin/login');
+          router.refresh();
+          return;
+        }
         if (!res.ok) {
           const err = (await res.json().catch(() => ({}))) as { error?: string };
           notify(err.error || 'Saved locally, but cloud sync returned an error.', 'err');
@@ -140,27 +128,13 @@ export function AdminDashboardClient() {
         setSyncing(false);
       }
     },
-    [notify]
+    [notify, router]
   );
-
-  async function handleLoginSuccess(user: AuthUser) {
-    setAuthStatus({
-      authenticated: true,
-      needsSetup: false,
-      user,
-      hasEnvCredentials: user.source === 'env',
-    });
-    await fetchCatalogFromServer();
-  }
 
   async function handleLogout() {
     await fetch('/api/auth/logout', { method: 'POST' }).catch(() => null);
-    setAuthStatus((prev) =>
-      prev
-        ? { ...prev, authenticated: false, user: null }
-        : { authenticated: false, needsSetup: false, user: null, hasEnvCredentials: false }
-    );
-    setEditingProduct(undefined);
+    router.replace('/admin/login');
+    router.refresh();
   }
 
   function handleSaveProduct(product: Product) {
@@ -242,21 +216,6 @@ export function AdminDashboardClient() {
     void persistCatalog(createSeedCatalog(), 'Catalog reset to default LL Shop seed.');
   }
 
-  if (loadingAuth) {
-    return (
-      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-6">
-        <div className="flex items-center gap-3 text-sm font-medium text-slate-600">
-          <RefreshCw className="w-4 h-4 animate-spin text-slate-900" />
-          Loading LL Shop Admin...
-        </div>
-      </div>
-    );
-  }
-
-  if (!authStatus?.authenticated) {
-    return <LoginView authStatus={authStatus!} onSuccess={handleLoginSuccess} />;
-  }
-
   const navItems: { id: AdminTab; label: string; shortLabel: string; icon: React.ElementType }[] = [
     { id: 'overview', label: 'Overview', shortLabel: 'Home', icon: LayoutDashboard },
     { id: 'products', label: 'Products', shortLabel: 'Products', icon: Package },
@@ -336,7 +295,7 @@ export function AdminDashboardClient() {
             className="w-full flex items-center gap-2.5 px-3.5 py-2 rounded-lg text-xs font-medium text-slate-600 hover:bg-red-50 hover:text-[#E40014] cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
-            Sign Out ({authStatus.user?.username})
+            Sign Out ({user.username})
           </button>
         </div>
       </aside>
@@ -381,6 +340,7 @@ export function AdminDashboardClient() {
                 <button
                   type="button"
                   onClick={() => setMobileMenuOpen(false)}
+                  aria-label="Close menu"
                   className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
                 >
                   <X className="w-5 h-5" />
@@ -423,7 +383,7 @@ export function AdminDashboardClient() {
                 className="w-full min-h-[44px] flex items-center gap-2 px-3.5 rounded-lg text-xs font-medium text-[#E40014] hover:bg-red-50"
               >
                 <LogOut className="w-4 h-4" />
-                Sign Out
+                Sign Out ({user.username})
               </button>
             </div>
           </div>

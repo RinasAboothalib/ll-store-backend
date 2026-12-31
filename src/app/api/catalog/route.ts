@@ -5,7 +5,7 @@ import {
   saveAdminCatalog,
   serializeCatalogForStorefront,
 } from '@/lib/catalogStore';
-import { getAuthenticatedUser } from '@/lib/serverAuth';
+import { getAuthenticatedUser, verifySameOriginMutation } from '@/lib/serverAuth';
 
 export const dynamic = 'force-dynamic';
 
@@ -41,6 +41,10 @@ export async function GET() {
 
 export async function PUT(request: NextRequest) {
   try {
+    if (!verifySameOriginMutation(request)) {
+      return NextResponse.json({ error: 'Cross-site request blocked.' }, { status: 403 });
+    }
+
     const user = await getAuthenticatedUser(request);
     if (!user) {
       return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
