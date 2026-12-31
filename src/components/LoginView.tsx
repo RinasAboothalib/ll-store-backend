@@ -6,6 +6,7 @@ export interface AuthSession {
   token: string;
   username: string;
   expiresAt: number;
+  source?: 'env' | 'setup';
 }
 
 interface LoginViewProps {
@@ -89,6 +90,7 @@ export function LoginView({ storeName, storefrontUrl, onAuthenticated }: LoginVi
         token?: string;
         username?: string;
         expiresAt?: number;
+        source?: 'env' | 'setup';
         error?: string;
       };
 
@@ -103,6 +105,7 @@ export function LoginView({ storeName, storefrontUrl, onAuthenticated }: LoginVi
         token: payload.token,
         username: payload.username,
         expiresAt: payload.expiresAt ?? Date.now() + 12 * 60 * 60 * 1000,
+        source: payload.source,
       });
     } catch {
       setError('Network error. Please try again.');

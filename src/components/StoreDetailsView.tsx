@@ -1,19 +1,23 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Download, RotateCcw, Upload } from 'lucide-react';
+import { Download, KeyRound, RotateCcw, Upload } from 'lucide-react';
 import {
   exportProductsToCsv,
   normalizeStoreSettings,
   triggerFileDownload,
 } from '../lib/catalogRepository';
 import { CatalogSnapshot, StoreSettings } from '../types/catalog';
+import { AuthSession } from './LoginView';
 import { ConfirmDialog } from './ui/Primitives';
 
 interface StoreDetailsViewProps {
   snapshot: CatalogSnapshot;
+  authSession?: AuthSession;
+  onSessionUpdate?: (session: AuthSession) => void;
   onSaveSettings: (settings: StoreSettings) => void;
   onRestoreBackup: (backup: CatalogSnapshot) => void;
   onResetDemo: () => void;
   onNotifyError: (title: string, description?: string) => void;
+  onNotifySuccess?: (title: string, description?: string) => void;
 }
 
 const CURRENCIES = [
@@ -30,14 +34,22 @@ const CURRENCIES = [
 
 export function StoreDetailsView({
   snapshot,
+  authSession,
+  onSessionUpdate,
   onSaveSettings,
   onRestoreBackup,
   onResetDemo,
   onNotifyError,
+  onNotifySuccess,
 }: StoreDetailsViewProps) {
   const [form, setForm] = useState<StoreSettings>(snapshot.settings);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [confirmReset, setConfirmReset] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [pwSubmitting, setPwSubmitting] = useState(false);
+  const [pwError, setPwError] = useState<string | null>(null);
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -109,6 +121,63 @@ export function StoreDetailsView({
       });
     } catch {
       onNotifyError('Restore failed', 'Could not read the selected JSON backup file.');
+    }
+  };
+
+  const handlePasswordChange = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!authSession) return;
+    setPwError(null);
+
+    if (!currentPassword || !newPassword) {
+      setPwError('Enter both your current password and new password.');
+      return;
+    }
+    if (newPassword.length < 8) {
+      setPwError('New password must be at least 8 characters.');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPwError('New passwords do not match.');
+      return;
+    }
+
+    setPwSubmitting(true);
+    try {
+      const res = await fetch('/api/auth/change-password', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authSession.token}`,
+        },
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      const payload = (await res.json().catch(() => ({}))) as {
+        token?: string;
+        username?: string;
+        expiresAt?: number;
+        source?: 'env' | 'setup';
+        error?: string;
+      };
+      if (!res.ok || !payload.token || !payload.username) {
+        setPwError(payload.error || 'Could not update password.');
+        return;
+      }
+
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      onSessionUpdate?.({
+        token: payload.token,
+        username: payload.username,
+        expiresAt: payload.expiresAt ?? authSession.expiresAt,
+        source: payload.source ?? authSession.source,
+      });
+      onNotifySuccess?.('Password updated', 'Your admin sign-in password has been changed.');
+    } catch {
+      setPwError('Network error while updating password.');
+    } finally {
+      setPwSubmitting(false);
     }
   };
 
@@ -425,6 +494,111 @@ export function StoreDetailsView({
           />
         </div>
       </section>
+
+      {/* Admin Access & Password */}
+      {authSession && (
+        <section className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-md bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-600 shrink-0">
+              <KeyRound size={16} />
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">Admin Access</h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Signed in as <span className="font-mono text-slate-800">{authSession.username}</span>
+                {authSession.source === 'env'
+                  ? ' · Managed by server Secrets'
+                  : ' · Managed by in-app setup'}
+              </p>
+            </div>
+          </div>
+
+          {authSession.source === 'env' ? (
+            <p className="text-xs text-slate-600 leading-relaxed bg-slate-50 border border-slate-200 rounded-md px-3.5 py-2.5">
+              Your admin credentials are controlled by <span className="font-mono text-slate-900">ADMIN_USERNAME</span> and{' '}
+              <span className="font-mono text-slate-900">ADMIN_PASSWORD</span> in{' '}
+              <span className="font-medium text-slate-900">Settings → Secrets</span>. To change or reset the password, update{' '}
+              <span className="font-mono text-slate-900">ADMIN_PASSWORD</span> there.
+            </p>
+          ) : (
+            <form onSubmit={handlePasswordChange} className="space-y-4 pt-1 max-w-md">
+              <div>
+                <label
+                  htmlFor="pw-current"
+                  className="block text-xs font-medium text-slate-700 mb-1.5"
+                >
+                  Current Password
+                </label>
+                <input
+                  id="pw-current"
+                  type="password"
+                  autoComplete="current-password"
+                  value={currentPassword}
+                  onChange={(e) => {
+                    setCurrentPassword(e.target.value);
+                    if (pwError) setPwError(null);
+                  }}
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-md"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="pw-new"
+                    className="block text-xs font-medium text-slate-700 mb-1.5"
+                  >
+                    New Password
+                  </label>
+                  <input
+                    id="pw-new"
+                    type="password"
+                    autoComplete="new-password"
+                    value={newPassword}
+                    onChange={(e) => {
+                      setNewPassword(e.target.value);
+                      if (pwError) setPwError(null);
+                    }}
+                    placeholder="8+ characters"
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-md"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="pw-confirm"
+                    className="block text-xs font-medium text-slate-700 mb-1.5"
+                  >
+                    Confirm New Password
+                  </label>
+                  <input
+                    id="pw-confirm"
+                    type="password"
+                    autoComplete="new-password"
+                    value={confirmPassword}
+                    onChange={(e) => {
+                      setConfirmPassword(e.target.value);
+                      if (pwError) setPwError(null);
+                    }}
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-md"
+                  />
+                </div>
+              </div>
+
+              {pwError && (
+                <p className="text-xs font-medium text-[#E40014]">{pwError}</p>
+              )}
+
+              <button
+                type="submit"
+                disabled={pwSubmitting}
+                className="px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-md hover:bg-orange-700 disabled:opacity-50 transition-colors cursor-pointer"
+              >
+                {pwSubmitting ? 'Updating...' : 'Update Password'}
+              </button>
+            </form>
+          )}
+        </section>
+      )}
 
       <ConfirmDialog
         open={confirmReset}

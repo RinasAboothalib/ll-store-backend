@@ -171,7 +171,7 @@ async function startServer() {
     const { saltHex, hashHex } = hashPassword(password);
     claimedAdmin = { username, saltHex, hashHex };
     const { token, expiresAt } = issueSession(username);
-    res.status(201).json({ token, username, expiresAt });
+    res.status(201).json({ token, username, expiresAt, source: 'setup' });
   });
 
   app.post('/api/auth/login', (req: Request, res: Response) => {
@@ -221,7 +221,12 @@ async function startServer() {
 
     clearAttempts(ip);
     const { token, expiresAt } = issueSession(resolvedUsername);
-    res.json({ token, username: resolvedUsername, expiresAt });
+    res.json({
+      token,
+      username: resolvedUsername,
+      expiresAt,
+      source: envAdmin ? 'env' : 'setup',
+    });
   });
 
   app.get('/api/auth/me', (req: Request, res: Response) => {
@@ -231,7 +236,63 @@ async function startServer() {
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
-    res.json({ username: session.username, expiresAt: session.expiresAt });
+    res.json({
+      username: session.username,
+      expiresAt: session.expiresAt,
+      source: getEnvAdmin() ? 'env' : 'setup',
+    });
+  });
+
+  app.post('/api/auth/change-password', (req: Request, res: Response) => {
+    const token = readBearerToken(req);
+    const session = verifySessionToken(token);
+    if (!session) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    if (getEnvAdmin()) {
+      res.status(409).json({
+        error:
+          'Password is managed via Settings -> Secrets (ADMIN_PASSWORD). Update it in Secrets and restart.',
+      });
+      return;
+    }
+
+    if (!claimedAdmin) {
+      res.status(409).json({ error: 'No in-app admin account is active.' });
+      return;
+    }
+
+    const currentPassword =
+      typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+    if (!currentPassword || !newPassword) {
+      res.status(400).json({ error: 'Enter your current password and a new password.' });
+      return;
+    }
+
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      res.status(400).json({ error: 'New password must be between 8 and 128 characters.' });
+      return;
+    }
+
+    if (!safeEqualHash(currentPassword, claimedAdmin.saltHex, claimedAdmin.hashHex)) {
+      res.status(401).json({ error: 'Current password is incorrect.' });
+      return;
+    }
+
+    const { saltHex, hashHex } = hashPassword(newPassword);
+    claimedAdmin = { username: claimedAdmin.username, saltHex, hashHex };
+    sessions.clear();
+    const nextSession = issueSession(claimedAdmin.username);
+    res.json({
+      token: nextSession.token,
+      username: claimedAdmin.username,
+      expiresAt: nextSession.expiresAt,
+      source: 'setup',
+    });
   });
 
   app.post('/api/auth/logout', (req: Request, res: Response) => {

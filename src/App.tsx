@@ -773,10 +773,13 @@ export default function App() {
           {view === 'settings' && (
             <StoreDetailsView
               snapshot={snapshot}
+              authSession={authSession}
+              onSessionUpdate={setAuthSession}
               onSaveSettings={handleSaveSettings}
               onRestoreBackup={handleRestoreBackup}
               onResetDemo={handleResetDemo}
               onNotifyError={(title, desc) => pushToast('error', title, desc)}
+              onNotifySuccess={(title, desc) => pushToast('success', title, desc)}
             />
           )}
         </main>
