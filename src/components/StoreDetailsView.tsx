@@ -1,0 +1,443 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Download, RotateCcw, Upload } from 'lucide-react';
+import {
+  exportProductsToCsv,
+  normalizeStoreSettings,
+  triggerFileDownload,
+} from '../lib/catalogRepository';
+import { CatalogSnapshot, StoreSettings } from '../types/catalog';
+import { ConfirmDialog } from './ui/Primitives';
+
+interface StoreDetailsViewProps {
+  snapshot: CatalogSnapshot;
+  onSaveSettings: (settings: StoreSettings) => void;
+  onRestoreBackup: (backup: CatalogSnapshot) => void;
+  onResetDemo: () => void;
+  onNotifyError: (title: string, description?: string) => void;
+}
+
+const CURRENCIES = [
+  { code: 'LKR', symbol: 'LKR ', label: 'LKR — Sri Lankan Rupee' },
+  { code: 'USD', symbol: '$', label: 'USD — US Dollar ($)' },
+  { code: 'EUR', symbol: '€', label: 'EUR — Euro (€)' },
+  { code: 'GBP', symbol: '£', label: 'GBP — British Pound (£)' },
+  { code: 'INR', symbol: '₹', label: 'INR — Indian Rupee (₹)' },
+  { code: 'AED', symbol: 'د.إ', label: 'AED — UAE Dirham' },
+  { code: 'CAD', symbol: 'CA$', label: 'CAD — Canadian Dollar (CA$)' },
+  { code: 'AUD', symbol: 'A$', label: 'AUD — Australian Dollar (A$)' },
+  { code: 'JPY', symbol: '¥', label: 'JPY — Japanese Yen (¥)' },
+];
+
+export function StoreDetailsView({
+  snapshot,
+  onSaveSettings,
+  onRestoreBackup,
+  onResetDemo,
+  onNotifyError,
+}: StoreDetailsViewProps) {
+  const [form, setForm] = useState<StoreSettings>(snapshot.settings);
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [confirmReset, setConfirmReset] = useState(false);
+  const restoreInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setForm(snapshot.settings);
+  }, [snapshot.settings]);
+
+  const isDirty = JSON.stringify(form) !== JSON.stringify(snapshot.settings);
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const nextErrors: Record<string, string> = {};
+    if (!form.storeName.trim()) nextErrors.storeName = 'Store name is required.';
+    if (form.contactEmail.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.contactEmail.trim())) {
+      nextErrors.contactEmail = 'Enter a valid email address.';
+    }
+    if (form.freeShippingThreshold < 0) {
+      nextErrors.freeShippingThreshold = 'Threshold cannot be negative.';
+    }
+
+    if (Object.keys(nextErrors).length > 0) {
+      setErrors(nextErrors);
+      return;
+    }
+
+    setErrors({});
+    onSaveSettings(normalizeStoreSettings(form));
+  };
+
+  const handleExportBackup = () => {
+    triggerFileDownload(
+      'll-store-catalog-backup.json',
+      JSON.stringify(snapshot, null, 2),
+      'application/json'
+    );
+  };
+
+  const handleExportCsv = () => {
+    const csv = exportProductsToCsv(
+      snapshot.products,
+      snapshot.categories,
+      snapshot.collections
+    );
+    triggerFileDownload('ll-store-products.csv', csv, 'text/csv');
+  };
+
+  const handleRestoreFile = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as Partial<CatalogSnapshot>;
+      if (
+        !Array.isArray(parsed.products) ||
+        !Array.isArray(parsed.categories) ||
+        !Array.isArray(parsed.collections) ||
+        !parsed.settings
+      ) {
+        onNotifyError(
+          'Invalid backup file',
+          'Upload a JSON backup previously exported from LL-Store Admin.'
+        );
+        return;
+      }
+      onRestoreBackup({
+        version: parsed.version ?? 1,
+        products: parsed.products,
+        categories: parsed.categories,
+        collections: parsed.collections,
+        settings: parsed.settings,
+      });
+    } catch {
+      onNotifyError('Restore failed', 'Could not read the selected JSON backup file.');
+    }
+  };
+
+  return (
+    <div className="space-y-8 max-w-4xl">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Store Details</h1>
+        <p className="mt-1 text-sm text-slate-500">
+          Update storefront profile information, currency formatting, shipping notices, and local catalog backups
+        </p>
+      </div>
+
+      <form onSubmit={handleSubmit} className="space-y-6">
+        {/* Identity */}
+        <section className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
+          <h2 className="text-sm font-semibold text-slate-900">Store Profile</h2>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label htmlFor="store-name" className="block text-xs font-medium text-slate-700 mb-1.5">
+                Store Name <span className="text-[#E40014]">*</span>
+              </label>
+              <input
+                id="store-name"
+                type="text"
+                value={form.storeName}
+                onChange={(e) => {
+                  setForm((prev) => ({ ...prev, storeName: e.target.value }));
+                  if (errors.storeName) setErrors((prev) => ({ ...prev, storeName: '' }));
+                }}
+                className={`w-full px-3 py-2 text-sm bg-white border rounded-md ${
+                  errors.storeName ? 'border-[#E40014]' : 'border-slate-200'
+                }`}
+              />
+              {errors.storeName && (
+                <p className="mt-1 text-xs text-[#E40014]">{errors.storeName}</p>
+              )}
+            </div>
+
+            <div>
+              <label htmlFor="store-currency" className="block text-xs font-medium text-slate-700 mb-1.5">
+                Currency
+              </label>
+              <select
+                id="store-currency"
+                value={form.currencyCode}
+                onChange={(e) => {
+                  const chosen = CURRENCIES.find((c) => c.code === e.target.value);
+                  setForm((prev) => ({
+                    ...prev,
+                    currencyCode: e.target.value,
+                    currencySymbol: chosen?.symbol ?? prev.currencySymbol,
+                  }));
+                }}
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-md cursor-pointer"
+              >
+                {CURRENCIES.map((cur) => (
+                  <option key={cur.code} value={cur.code}>
+                    {cur.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="store-tagline" className="block text-xs font-medium text-slate-700 mb-1.5">
+              Tagline
+            </label>
+            <input
+              id="store-tagline"
+              type="text"
+              value={form.tagline}
+              onChange={(e) => setForm((prev) => ({ ...prev, tagline: e.target.value }))}
+              className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-md"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label htmlFor="store-email" className="block text-xs font-medium text-slate-700 mb-1.5">
+                Contact Email
+              </label>
+              <input
+                id="store-email"
+                type="email"
+                value={form.contactEmail}
+                onChange={(e) => {
+                  setForm((prev) => ({ ...prev, contactEmail: e.target.value }));
+                  if (errors.contactEmail) setErrors((prev) => ({ ...prev, contactEmail: '' }));
+                }}
+                className={`w-full px-3 py-2 text-sm bg-white border rounded-md ${
+                  errors.contactEmail ? 'border-[#E40014]' : 'border-slate-200'
+                }`}
+              />
+              {errors.contactEmail && (
+                <p className="mt-1 text-xs text-[#E40014]">{errors.contactEmail}</p>
+              )}
+            </div>
+
+            <div>
+              <label htmlFor="store-phone" className="block text-xs font-medium text-slate-700 mb-1.5">
+                WhatsApp & Support Phone
+              </label>
+              <input
+                id="store-phone"
+                type="text"
+                value={form.contactPhone}
+                onChange={(e) => setForm((prev) => ({ ...prev, contactPhone: e.target.value }))}
+                placeholder="+94 772609586"
+                className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-md"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="store-address" className="block text-xs font-medium text-slate-700 mb-1.5">
+              Business Address
+            </label>
+            <input
+              id="store-address"
+              type="text"
+              value={form.address}
+              onChange={(e) => setForm((prev) => ({ ...prev, address: e.target.value }))}
+              className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-md"
+            />
+          </div>
+        </section>
+
+        {/* Shipping & Announcement */}
+        <section className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
+          <h2 className="text-sm font-semibold text-slate-900">Storefront Notice, Delivery & COD</h2>
+
+          <div>
+            <label htmlFor="store-announcement" className="block text-xs font-medium text-slate-700 mb-1.5">
+              Announcement Banner Text
+            </label>
+            <input
+              id="store-announcement"
+              type="text"
+              value={form.announcementText}
+              onChange={(e) =>
+                setForm((prev) => ({ ...prev, announcementText: e.target.value }))
+              }
+              placeholder="Free island-wide delivery on orders over LKR 15,000 · Add to cart & order easily on WhatsApp"
+              className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-md"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label htmlFor="store-shipping" className="block text-xs font-medium text-slate-700 mb-1.5">
+                Free Delivery Above ({form.currencyCode})
+              </label>
+              <input
+                id="store-shipping"
+                type="number"
+                min={0}
+                value={form.freeShippingThreshold}
+                onChange={(e) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    freeShippingThreshold: Math.max(0, parseFloat(e.target.value) || 0),
+                  }))
+                }
+                className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-200 rounded-md"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="store-flat-fee" className="block text-xs font-medium text-slate-700 mb-1.5">
+                Flat Delivery Fee ({form.currencyCode})
+              </label>
+              <input
+                id="store-flat-fee"
+                type="number"
+                min={0}
+                value={form.flatShippingFee}
+                onChange={(e) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    flatShippingFee: Math.max(0, parseFloat(e.target.value) || 0),
+                  }))
+                }
+                className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-200 rounded-md"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="store-cod-max" className="block text-xs font-medium text-slate-700 mb-1.5">
+                Cash on Delivery Max ({form.currencyCode})
+              </label>
+              <input
+                id="store-cod-max"
+                type="number"
+                min={0}
+                value={form.codMaxAmount}
+                onChange={(e) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    codMaxAmount: Math.max(0, parseFloat(e.target.value) || 0),
+                  }))
+                }
+                className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-200 rounded-md"
+              />
+            </div>
+          </div>
+        </section>
+
+        {/* Social Links */}
+        <section className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
+          <h2 className="text-sm font-semibold text-slate-900">Social & Web Links</h2>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {(['website', 'instagram', 'facebook', 'twitter'] as const).map((field) => (
+              <div key={field}>
+                <label
+                  htmlFor={`social-${field}`}
+                  className="block text-xs font-medium text-slate-700 mb-1.5 capitalize"
+                >
+                  {field === 'twitter' ? 'X / Twitter' : field}
+                </label>
+                <input
+                  id={`social-${field}`}
+                  type="url"
+                  value={form.socialLinks[field]}
+                  onChange={(e) =>
+                    setForm((prev) => ({
+                      ...prev,
+                      socialLinks: { ...prev.socialLinks, [field]: e.target.value },
+                    }))
+                  }
+                  placeholder="https://"
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-md placeholder:text-slate-400"
+                />
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <div className="flex items-center justify-end gap-3">
+          {isDirty && (
+            <button
+              type="button"
+              onClick={() => {
+                setForm(snapshot.settings);
+                setErrors({});
+              }}
+              className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 cursor-pointer"
+            >
+              Discard
+            </button>
+          )}
+          <button
+            type="submit"
+            disabled={!isDirty}
+            className="px-5 py-2 text-sm font-medium text-white bg-slate-900 rounded-md hover:bg-orange-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+          >
+            Save Store Details
+          </button>
+        </div>
+      </form>
+
+      {/* Local Preview Data & Backup */}
+      <section className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
+        <div>
+          <h2 className="text-sm font-semibold text-slate-900">Local Preview Storage</h2>
+          <p className="text-xs text-slate-500 mt-1 leading-relaxed max-w-2xl">
+            Changes are currently saved in this browser so you can edit freely before connecting your database and admin sign-in. Export a backup anytime to transfer your catalog later.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5 pt-1">
+          <button
+            type="button"
+            onClick={handleExportBackup}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+          >
+            <Download size={14} />
+            Export JSON Backup
+          </button>
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+          >
+            <Download size={14} />
+            Export Products CSV
+          </button>
+          <button
+            type="button"
+            onClick={() => restoreInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+          >
+            <Upload size={14} />
+            Restore JSON Backup
+          </button>
+          <button
+            type="button"
+            onClick={() => setConfirmReset(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#E40014] bg-white border border-red-200 rounded-md hover:bg-red-50 cursor-pointer whitespace-nowrap"
+          >
+            <RotateCcw size={14} />
+            Reset Starter Catalog
+          </button>
+          <input
+            ref={restoreInputRef}
+            type="file"
+            accept=".json,application/json"
+            className="sr-only"
+            onChange={(e) => {
+              void handleRestoreFile(e.target.files?.[0]);
+              e.target.value = '';
+            }}
+          />
+        </div>
+      </section>
+
+      <ConfirmDialog
+        open={confirmReset}
+        title="Reset to starter catalog?"
+        description="This replaces all current products, categories, collections, and store settings in this browser with the original sample items."
+        confirmLabel="Reset Catalog"
+        destructive
+        onCancel={() => setConfirmReset(false)}
+        onConfirm={() => {
+          setConfirmReset(false);
+          onResetDemo();
+        }}
+      />
+    </div>
+  );
+}
