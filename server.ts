@@ -3,7 +3,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
-import express, { type Request, type Response } from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import {
+  getOrCreateUser,
+  getPublicCatalogFromDb,
+  loadCatalogSnapshotFromDb,
+  saveCatalogSnapshotToDb,
+} from './src/db/catalog.ts';
+import { adminAuth } from './src/lib/firebase-admin.ts';
+import type { CatalogSnapshot } from './src/types/catalog.ts';
 
 dotenv.config();
 
@@ -31,6 +39,14 @@ interface AttemptRecord {
   resetAt: number;
 }
 
+interface AuthenticatedAdminRequest extends Request {
+  adminIdentity?: {
+    username: string;
+    source: 'env' | 'setup' | 'firebase';
+    expiresAt: number;
+  };
+}
+
 // In-memory claimed admin credential hash (used ONLY when env vars are unset)
 let claimedAdmin: StoredAdminCredential | null = null;
 const sessions = new Map<string, SessionRecord>();
@@ -46,7 +62,6 @@ function safeEqualText(a: string, b: string): boolean {
   const aBuf = Buffer.from(a, 'utf8');
   const bBuf = Buffer.from(b, 'utf8');
   if (aBuf.length !== bBuf.length) {
-    // Still perform a fixed-size dummy compare to avoid early-return skew
     crypto.timingSafeEqual(aBuf, Buffer.alloc(aBuf.length));
     return false;
   }
@@ -132,11 +147,63 @@ function verifySessionToken(token: string | null): SessionRecord | null {
   return session;
 }
 
+async function requireAdminAccess(
+  req: AuthenticatedAdminRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  const token = readBearerToken(req);
+  if (!token) {
+    res.status(401).json({ error: 'Unauthorized: Missing token' });
+    return;
+  }
+
+  const localSession = verifySessionToken(token);
+  if (localSession) {
+    req.adminIdentity = {
+      username: localSession.username,
+      source: getEnvAdmin() ? 'env' : 'setup',
+      expiresAt: localSession.expiresAt,
+    };
+    next();
+    return;
+  }
+
+  try {
+    const decoded = await adminAuth.verifyIdToken(token);
+    const email = decoded.email ?? '';
+    await getOrCreateUser(decoded.uid, email);
+    req.adminIdentity = {
+      username: email || decoded.name || decoded.uid,
+      source: 'firebase',
+      expiresAt: decoded.exp ? decoded.exp * 1000 : Date.now() + 60 * 60 * 1000,
+    };
+    next();
+    return;
+  } catch {
+    res.status(401).json({ error: 'Unauthorized: Invalid token' });
+    return;
+  }
+}
+
+function isValidCatalogPayload(body: unknown): body is CatalogSnapshot {
+  if (!body || typeof body !== 'object') return false;
+  const candidate = body as Partial<CatalogSnapshot>;
+  return (
+    Array.isArray(candidate.products) &&
+    Array.isArray(candidate.categories) &&
+    Array.isArray(candidate.collections) &&
+    Boolean(candidate.settings && typeof candidate.settings === 'object')
+  );
+}
+
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '64kb' }));
+
+  const authJson = express.json({ limit: '64kb' });
+  const catalogJson = express.json({ limit: '10mb' });
 
   app.get('/api/auth/status', (_req: Request, res: Response) => {
     const envAdmin = getEnvAdmin();
@@ -151,7 +218,7 @@ async function startServer() {
     res.json({ configured: false, source: 'none' });
   });
 
-  app.post('/api/auth/setup', (req: Request, res: Response) => {
+  app.post('/api/auth/setup', authJson, (req: Request, res: Response) => {
     if (getEnvAdmin() || claimedAdmin) {
       res.status(409).json({ error: 'Admin account is already configured.' });
       return;
@@ -174,7 +241,7 @@ async function startServer() {
     res.status(201).json({ token, username, expiresAt, source: 'setup' });
   });
 
-  app.post('/api/auth/login', (req: Request, res: Response) => {
+  app.post('/api/auth/login', authJson, (req: Request, res: Response) => {
     const ip = getClientIp(req);
     const rate = checkRateLimit(ip);
     if (!rate.allowed) {
@@ -229,21 +296,11 @@ async function startServer() {
     });
   });
 
-  app.get('/api/auth/me', (req: Request, res: Response) => {
-    const token = readBearerToken(req);
-    const session = verifySessionToken(token);
-    if (!session) {
-      res.status(401).json({ error: 'Unauthorized' });
-      return;
-    }
-    res.json({
-      username: session.username,
-      expiresAt: session.expiresAt,
-      source: getEnvAdmin() ? 'env' : 'setup',
-    });
+  app.get('/api/auth/me', requireAdminAccess, (req: AuthenticatedAdminRequest, res: Response) => {
+    res.json(req.adminIdentity);
   });
 
-  app.post('/api/auth/change-password', (req: Request, res: Response) => {
+  app.post('/api/auth/change-password', authJson, (req: Request, res: Response) => {
     const token = readBearerToken(req);
     const session = verifySessionToken(token);
     if (!session) {
@@ -302,6 +359,54 @@ async function startServer() {
     }
     res.json({ ok: true });
   });
+
+  // Public read-only storefront endpoint backed by Cloud SQL PostgreSQL
+  app.get('/api/catalog', async (_req: Request, res: Response) => {
+    try {
+      const publicCatalog = await getPublicCatalogFromDb();
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Access-Control-Allow-Methods', 'GET');
+      res.json(publicCatalog);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Failed to load catalog.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  // Authenticated admin catalog endpoints backed by Cloud SQL PostgreSQL
+  app.get('/api/admin/catalog', requireAdminAccess, async (_req: Request, res: Response) => {
+    try {
+      const snapshot = await loadCatalogSnapshotFromDb();
+      res.json(snapshot);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Failed to load catalog.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  const handleSaveCatalog = async (req: Request, res: Response) => {
+    if (!isValidCatalogPayload(req.body)) {
+      res.status(400).json({ error: 'Invalid catalog payload.' });
+      return;
+    }
+
+    try {
+      await saveCatalogSnapshotToDb({
+        version: req.body.version ?? 2,
+        products: req.body.products,
+        categories: req.body.categories,
+        collections: req.body.collections,
+        settings: req.body.settings,
+      });
+      res.json({ ok: true, updatedAt: new Date().toISOString() });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Failed to save catalog.';
+      res.status(500).json({ error: message });
+    }
+  };
+
+  app.put('/api/admin/catalog', catalogJson, requireAdminAccess, handleSaveCatalog);
+  app.put('/api/catalog', catalogJson, requireAdminAccess, handleSaveCatalog);
 
   // Periodic cleanup of expired sessions & stale rate limits
   setInterval(() => {

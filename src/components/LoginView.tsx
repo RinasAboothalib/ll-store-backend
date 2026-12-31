@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { ExternalLink, Eye, EyeOff, Lock } from 'lucide-react';
 import { STORE_LOGO_URL } from '../data/seedCatalog';
+import { signInWithGoogle } from '../lib/firebase';
 
 export interface AuthSession {
   token: string;
   username: string;
   expiresAt: number;
-  source?: 'env' | 'setup';
+  source?: 'env' | 'setup' | 'firebase';
 }
 
 interface LoginViewProps {
@@ -27,6 +28,7 @@ export function LoginView({ storeName, storefrontUrl, onAuthenticated }: LoginVi
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -51,6 +53,42 @@ export function LoginView({ storeName, storefrontUrl, onAuthenticated }: LoginVi
   }, []);
 
   const isSetupMode = status !== null && !status.configured;
+
+  const handleGoogleSignIn = async () => {
+    setError(null);
+    setGoogleLoading(true);
+    try {
+      const credential = await signInWithGoogle();
+      const idToken = await credential.user.getIdToken();
+      const res = await fetch('/api/auth/me', {
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      const payload = (await res.json().catch(() => ({}))) as {
+        username?: string;
+        expiresAt?: number;
+        error?: string;
+      };
+      if (!res.ok) {
+        setError(payload.error || 'Could not verify Google sign-in.');
+        return;
+      }
+
+      onAuthenticated({
+        token: '',
+        username: payload.username || credential.user.email || 'Admin',
+        expiresAt: payload.expiresAt ?? Date.now() + 60 * 60 * 1000,
+        source: 'firebase',
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error && err.message.includes('popup-closed-by-user')
+          ? 'Google sign-in popup was closed before completing.'
+          : 'Google sign-in failed. Please try again or use your admin credentials below.';
+      setError(message);
+    } finally {
+      setGoogleLoading(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -133,9 +171,44 @@ export function LoginView({ storeName, storefrontUrl, onAuthenticated }: LoginVi
           </p>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-lg p-6">
+        <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-5">
+          <button
+            type="button"
+            disabled={googleLoading || submitting}
+            onClick={() => void handleGoogleSignIn()}
+            className="w-full min-h-[46px] inline-flex items-center justify-center gap-2.5 px-4 py-2.5 text-sm font-semibold text-slate-900 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50 transition-colors cursor-pointer"
+          >
+            <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                fill="#4285F4"
+                d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z"
+              />
+              <path
+                fill="#34A853"
+                d="M12 24c3.3 0 6.08-1.09 8.1-2.96l-3.88-3.05c-1.1.74-2.51 1.18-4.22 1.18-3.25 0-6-2.19-6.98-5.14H1.02v3.14C3.03 21.16 7.19 24 12 24z"
+              />
+              <path
+                fill="#FBBC05"
+                d="M5.02 14.03c-.25-.74-.39-1.53-.39-2.34s.14-1.6.39-2.34V6.21H1.02C.37 7.51 0 8.97 0 10.69s.37 3.18 1.02 4.48l4-3.14z"
+              />
+              <path
+                fill="#EA4335"
+                d="M12 4.8c1.8 0 3.41.62 4.68 1.84l3.51-3.51C18.07 1.19 15.3 0 12 0 7.19 0 3.03 2.84 1.02 6.89l4 3.14c.98-2.95 3.73-5.23 6.98-5.23z"
+              />
+            </svg>
+            <span>{googleLoading ? 'Connecting with Google...' : 'Continue with Google'}</span>
+          </button>
+
+          <div className="relative flex items-center">
+            <div className="flex-grow border-t border-slate-200" />
+            <span className="shrink mx-3 text-[11px] font-medium uppercase tracking-wider text-slate-400">
+              Or use admin credentials
+            </span>
+            <div className="flex-grow border-t border-slate-200" />
+          </div>
+
           {status === null ? (
-            <div className="py-8 text-center text-sm text-slate-500">Checking sign-in status...</div>
+            <div className="py-6 text-center text-sm text-slate-500">Checking sign-in status...</div>
           ) : (
             <form onSubmit={handleSubmit} className="space-y-4">
               {isSetupMode && (
@@ -232,7 +305,7 @@ export function LoginView({ storeName, storefrontUrl, onAuthenticated }: LoginVi
 
               <button
                 type="submit"
-                disabled={submitting}
+                disabled={submitting || googleLoading}
                 className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-slate-900 rounded-md hover:bg-orange-700 disabled:opacity-50 transition-colors cursor-pointer"
               >
                 <Lock size={14} />

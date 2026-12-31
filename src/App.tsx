@@ -24,6 +24,7 @@ import { ProductFilterPreset, ProductsView } from './components/ProductsView';
 import { StoreDetailsView } from './components/StoreDetailsView';
 import { ConfirmDialog, ToastViewport } from './components/ui/Primitives';
 import { STORE_LOGO_URL } from './data/seedCatalog';
+import { auth, logOutFirebase } from './lib/firebase';
 import {
   catalogRepository,
   generateId,
@@ -79,6 +80,43 @@ export default function App() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
+  const getAuthToken = useCallback(async (session: AuthSession | null): Promise<string | null> => {
+    if (!session) return null;
+    if (session.source === 'firebase') {
+      await auth.authStateReady();
+      const user = auth.currentUser;
+      if (!user) return null;
+      return user.getIdToken();
+    }
+    return session.token || null;
+  }, []);
+
+  const syncSnapshotToServer = useCallback(
+    async (next: CatalogSnapshot, sessionOverride?: AuthSession | null) => {
+      const activeSession = sessionOverride ?? authSession;
+      if (!activeSession) return;
+      try {
+        const token = await getAuthToken(activeSession);
+        if (!token) return;
+        const res = await fetch('/api/admin/catalog', {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(next),
+        });
+        if (!res.ok) {
+          const payload = (await res.json().catch(() => ({}))) as { error?: string };
+          pushToast('error', 'Server sync failed', payload.error || 'Could not save to database.');
+        }
+      } catch {
+        pushToast('error', 'Server sync failed', 'Changes saved locally; could not reach server.');
+      }
+    },
+    [authSession, getAuthToken, pushToast]
+  );
+
   const commitSnapshot = useCallback(
     (updater: (prev: CatalogSnapshot) => CatalogSnapshot) => {
       setSnapshot((prev) => {
@@ -88,11 +126,45 @@ export default function App() {
           pushToast('error', 'Save failed', result.error);
           return prev;
         }
+        void syncSnapshotToServer(next);
         return next;
       });
     },
-    [pushToast]
+    [pushToast, syncSnapshotToServer]
   );
+
+  // Hydrate catalog from PostgreSQL whenever admin signs in
+  useEffect(() => {
+    if (!authSession) return;
+    let active = true;
+    const loadFromDb = async () => {
+      try {
+        const token = await getAuthToken(authSession);
+        if (!token) return;
+        const res = await fetch('/api/admin/catalog', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!res.ok) return;
+        const remote = (await res.json()) as CatalogSnapshot;
+        if (
+          active &&
+          Array.isArray(remote.products) &&
+          Array.isArray(remote.categories) &&
+          Array.isArray(remote.collections) &&
+          remote.settings
+        ) {
+          catalogRepository.save(remote);
+          setSnapshot(remote);
+        }
+      } catch {
+        // Keep local preview cache if server is temporarily unreachable
+      }
+    };
+    void loadFromDb();
+    return () => {
+      active = false;
+    };
+  }, [authSession, getAuthToken]);
 
   // Sync browser document title with edited store name
   useEffect(() => {
@@ -100,22 +172,30 @@ export default function App() {
   }, [snapshot.settings.storeName]);
 
   const handleSignOut = useCallback(async () => {
-    const token = authSession?.token;
+    const current = authSession;
     setAuthSession(null);
     editorDirtyRef.current = false;
     setEditingProductId(null);
     setMobileNavOpen(false);
-    if (token) {
+    if (current?.source === 'firebase') {
+      try {
+        await logOutFirebase();
+      } catch {
+        // Session cleared regardless of Firebase signOut outcome
+      }
+      return;
+    }
+    if (current?.token) {
       try {
         await fetch('/api/auth/logout', {
           method: 'POST',
-          headers: { Authorization: `Bearer ${token}` },
+          headers: { Authorization: `Bearer ${current.token}` },
         });
       } catch {
         // Session cleared client-side regardless of network failure
       }
     }
-  }, [authSession?.token]);
+  }, [authSession]);
 
   const runWithUnsavedGuard = useCallback((action: () => void) => {
     if (editingProductId !== null && editorDirtyRef.current) {
@@ -457,6 +537,7 @@ export default function App() {
       return;
     }
     setSnapshot(backup);
+    void syncSnapshotToServer(backup);
     pushToast(
       'success',
       'Backup restored',
@@ -467,6 +548,7 @@ export default function App() {
   const handleResetDemo = () => {
     const seed = catalogRepository.reset();
     setSnapshot(seed);
+    void syncSnapshotToServer(seed);
     setEditingProductId(null);
     editorDirtyRef.current = false;
     pushToast('info', 'Starter catalog restored');
