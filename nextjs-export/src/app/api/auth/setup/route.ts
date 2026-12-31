@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { claimInitialAdmin, getAuthStatus, issueSession } from '@/lib/serverAuth';
 
 export async function POST(req: NextRequest) {
-  if (getAuthStatus().configured) {
+  const status = await getAuthStatus();
+  if (status.configured) {
     return NextResponse.json({ error: 'Admin account is already configured.' }, { status: 409 });
   }
   const body = await req.json().catch(() => ({}));
@@ -22,10 +23,10 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const ok = claimInitialAdmin(username, password);
+  const ok = await claimInitialAdmin(username, password);
   if (!ok) {
     return NextResponse.json({ error: 'Admin account is already configured.' }, { status: 409 });
   }
-  const { token, expiresAt } = issueSession(username);
+  const { token, expiresAt } = await issueSession(username);
   return NextResponse.json({ token, username, expiresAt, source: 'setup' }, { status: 201 });
 }

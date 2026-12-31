@@ -81,6 +81,30 @@ export function AdminDashboardClient() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
+  const syncSnapshotToServer = useCallback(
+    async (next: CatalogSnapshot, sessionOverride?: AuthSession | null) => {
+      const activeSession = sessionOverride ?? authSession;
+      if (!activeSession?.token) return;
+      try {
+        const res = await fetch('/api/admin/catalog', {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${activeSession.token}`,
+          },
+          body: JSON.stringify(next),
+        });
+        if (!res.ok) {
+          const payload = (await res.json().catch(() => ({}))) as { error?: string };
+          pushToast('error', 'Server sync failed', payload.error || 'Could not save to database.');
+        }
+      } catch {
+        pushToast('error', 'Server sync failed', 'Changes saved locally; could not reach server.');
+      }
+    },
+    [authSession, pushToast]
+  );
+
   const commitSnapshot = useCallback(
     (updater: (prev: CatalogSnapshot) => CatalogSnapshot) => {
       setSnapshot((prev) => {
@@ -90,11 +114,43 @@ export function AdminDashboardClient() {
           pushToast('error', 'Save failed', result.error);
           return prev;
         }
+        void syncSnapshotToServer(next);
         return next;
       });
     },
-    [pushToast]
+    [pushToast, syncSnapshotToServer]
   );
+
+  // Hydrate catalog from server/PostgreSQL whenever admin signs in
+  useEffect(() => {
+    if (!authSession?.token) return;
+    let active = true;
+    const loadFromDb = async () => {
+      try {
+        const res = await fetch('/api/admin/catalog', {
+          headers: { Authorization: `Bearer ${authSession.token}` },
+        });
+        if (!res.ok) return;
+        const remote = (await res.json()) as CatalogSnapshot;
+        if (
+          active &&
+          Array.isArray(remote.products) &&
+          Array.isArray(remote.categories) &&
+          Array.isArray(remote.collections) &&
+          remote.settings
+        ) {
+          catalogRepository.save(remote);
+          setSnapshot(remote);
+        }
+      } catch {
+        // Keep local cache if server is temporarily unreachable
+      }
+    };
+    void loadFromDb();
+    return () => {
+      active = false;
+    };
+  }, [authSession?.token]);
 
   // Sync browser document title with edited store name
   useEffect(() => {
@@ -459,6 +515,7 @@ export function AdminDashboardClient() {
       return;
     }
     setSnapshot(backup);
+    void syncSnapshotToServer(backup);
     pushToast(
       'success',
       'Backup restored',
@@ -469,6 +526,7 @@ export function AdminDashboardClient() {
   const handleResetDemo = () => {
     const seed = catalogRepository.reset();
     setSnapshot(seed);
+    void syncSnapshotToServer(seed);
     setEditingProductId(null);
     editorDirtyRef.current = false;
     pushToast('info', 'Starter catalog restored');

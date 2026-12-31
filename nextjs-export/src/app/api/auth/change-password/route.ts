@@ -6,7 +6,7 @@ import {
 } from '@/lib/serverAuth';
 
 export async function POST(req: NextRequest) {
-  const session = verifyRequestSession(req);
+  const session = await verifyRequestSession(req);
   if (!session) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
@@ -30,12 +30,12 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const result = changeClaimedPassword(currentPassword, newPassword);
+  const result = await changeClaimedPassword(currentPassword, newPassword);
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: result.status });
   }
 
-  const nextSession = issueSession(result.username);
+  const nextSession = await issueSession(result.username);
   return NextResponse.json({
     token: nextSession.token,
     username: result.username,

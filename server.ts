@@ -361,11 +361,18 @@ async function startServer() {
   });
 
   // Public read-only storefront endpoint backed by Cloud SQL PostgreSQL
+  app.options('/api/catalog', (_req: Request, res: Response) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.status(204).end();
+  });
+
   app.get('/api/catalog', async (_req: Request, res: Response) => {
     try {
       const publicCatalog = await getPublicCatalogFromDb();
       res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader('Access-Control-Allow-Methods', 'GET');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
       res.json(publicCatalog);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to load catalog.';

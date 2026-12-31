@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
-import { Download, KeyRound, RotateCcw, Upload } from 'lucide-react';
+import { Check, Copy, Download, Globe, KeyRound, RotateCcw, Upload } from 'lucide-react';
 import {
   exportProductsToCsv,
   normalizeStoreSettings,
@@ -52,7 +52,21 @@ export function StoreDetailsView({
   const [confirmPassword, setConfirmPassword] = useState('');
   const [pwSubmitting, setPwSubmitting] = useState(false);
   const [pwError, setPwError] = useState<string | null>(null);
+  const [copiedApiUrl, setCopiedApiUrl] = useState(false);
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
+
+  const catalogApiUrl =
+    typeof window !== 'undefined' ? `${window.location.origin}/api/catalog` : '/api/catalog';
+
+  const handleCopyApiUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(catalogApiUrl);
+      setCopiedApiUrl(true);
+      window.setTimeout(() => setCopiedApiUrl(false), 2000);
+    } catch {
+      onNotifyError('Copy failed', 'Select and copy the storefront API URL manually.');
+    }
+  };
 
   useEffect(() => {
     setForm(snapshot.settings);
@@ -442,12 +456,12 @@ export function StoreDetailsView({
         </div>
       </form>
 
-      {/* Local Preview Data & Backup */}
+      {/* Catalog Backup & Export */}
       <section className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
         <div>
-          <h2 className="text-sm font-semibold text-slate-900">Local Preview Storage</h2>
+          <h2 className="text-sm font-semibold text-slate-900">Catalog Backup & Export</h2>
           <p className="text-xs text-slate-500 mt-1 leading-relaxed max-w-2xl">
-            Changes are currently saved in this browser so you can edit freely before connecting your database and admin sign-in. Export a backup anytime to transfer your catalog later.
+            Changes sync automatically across your workspace and live storefront API. Export a JSON snapshot or product CSV anytime for offline backups.
           </p>
         </div>
 
@@ -495,6 +509,44 @@ export function StoreDetailsView({
             }}
           />
         </div>
+      </section>
+
+      {/* Storefront API Connection */}
+      <section className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
+        <div className="flex items-start gap-3">
+          <div className="w-9 h-9 rounded-md bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-600 shrink-0">
+            <Globe size={16} />
+          </div>
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900">Storefront API Connection</h2>
+            <p className="text-xs text-slate-500 mt-0.5 leading-relaxed max-w-2xl">
+              Point your live storefront to this read-only JSON endpoint to load active products, categories, visible collections, and store settings automatically on every save.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+          <input
+            type="text"
+            readOnly
+            value={catalogApiUrl}
+            aria-label="Public storefront catalog endpoint"
+            className="flex-1 px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-200 rounded-md text-slate-800"
+          />
+          <button
+            type="button"
+            onClick={() => void handleCopyApiUrl()}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 cursor-pointer shrink-0"
+          >
+            {copiedApiUrl ? <Check size={14} className="text-emerald-600" /> : <Copy size={14} />}
+            <span>{copiedApiUrl ? 'Copied' : 'Copy Endpoint'}</span>
+          </button>
+        </div>
+
+        <pre className="text-[11px] font-mono bg-slate-900 text-slate-100 rounded-md p-3.5 overflow-x-auto leading-relaxed">
+{`const res = await fetch('${catalogApiUrl}');
+const { products, categories, collections, settings } = await res.json();`}
+        </pre>
       </section>
 
       {/* Admin Access & Password */}

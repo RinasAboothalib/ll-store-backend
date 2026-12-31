@@ -1,39 +1,43 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createSeedCatalog } from '@/data/seedCatalog';
+import { getPublicCatalog, saveCatalogSnapshot } from '@/lib/catalogStore';
 import { verifyRequestSession } from '@/lib/serverAuth';
 import type { CatalogSnapshot } from '@/types/catalog';
 
-const g = globalThis as unknown as { __llShopCatalog?: CatalogSnapshot };
+const PUBLIC_CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type',
+};
 
-function getCatalog(): CatalogSnapshot {
-  if (!g.__llShopCatalog) {
-    g.__llShopCatalog = createSeedCatalog();
-  }
-  return g.__llShopCatalog;
+export async function OPTIONS() {
+  return new NextResponse(null, {
+    status: 204,
+    headers: PUBLIC_CORS_HEADERS,
+  });
 }
 
 /**
  * Public GET returns active storefront products, categories, visible collections,
  * and public store settings—stripping internal fields like costPerItem.
- * Replace the in-memory store with Firestore / Postgres for persistent production storage.
  */
 export async function GET() {
-  const catalog = getCatalog();
-  return NextResponse.json({
-    products: catalog.products
-      .filter((p) => p.status === 'active')
-      .map(({ costPerItem: _cost, ...publicProduct }) => publicProduct),
-    categories: catalog.categories.slice().sort((a, b) => a.displayOrder - b.displayOrder),
-    collections: catalog.collections.filter((c) => c.isVisible),
-    settings: catalog.settings,
-  });
+  try {
+    const publicCatalog = await getPublicCatalog();
+    return NextResponse.json(publicCatalog, { headers: PUBLIC_CORS_HEADERS });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Failed to load catalog.';
+    return NextResponse.json(
+      { error: message },
+      { status: 500, headers: PUBLIC_CORS_HEADERS }
+    );
+  }
 }
 
 /**
  * Admin PUT updates the shared catalog. Requires a valid Bearer admin token.
  */
 export async function PUT(req: NextRequest) {
-  const session = verifyRequestSession(req);
+  const session = await verifyRequestSession(req);
   if (!session) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
@@ -49,13 +53,17 @@ export async function PUT(req: NextRequest) {
     return NextResponse.json({ error: 'Invalid catalog payload.' }, { status: 400 });
   }
 
-  g.__llShopCatalog = {
-    version: body.version ?? 2,
-    products: body.products,
-    categories: body.categories,
-    collections: body.collections,
-    settings: body.settings,
-  };
-
-  return NextResponse.json({ ok: true, updatedAt: new Date().toISOString() });
+  try {
+    await saveCatalogSnapshot({
+      version: body.version ?? 2,
+      products: body.products,
+      categories: body.categories,
+      collections: body.collections,
+      settings: body.settings,
+    });
+    return NextResponse.json({ ok: true, updatedAt: new Date().toISOString() });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Failed to save catalog.';
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
 }

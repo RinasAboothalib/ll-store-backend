@@ -19,7 +19,8 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  if (!getAuthStatus().configured) {
+  const status = await getAuthStatus();
+  if (!status.configured) {
     return NextResponse.json(
       { error: 'Admin credentials are not set up yet. Complete first-time setup first.' },
       { status: 409 }
@@ -34,15 +35,14 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Enter both username and password.' }, { status: 400 });
   }
 
-  const resolvedUsername = verifyCredentials(username, password);
+  const resolvedUsername = await verifyCredentials(username, password);
   if (!resolvedUsername) {
     recordFailedAttempt(ip);
     return NextResponse.json({ error: 'Invalid username or password.' }, { status: 401 });
   }
 
   clearAttempts(ip);
-  const { token, expiresAt } = issueSession(resolvedUsername);
-  const status = getAuthStatus();
+  const { token, expiresAt } = await issueSession(resolvedUsername);
   return NextResponse.json({
     token,
     username: resolvedUsername,
