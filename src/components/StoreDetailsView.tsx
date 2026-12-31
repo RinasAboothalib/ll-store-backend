@@ -1,675 +1,432 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Check, Copy, Download, Globe, KeyRound, RotateCcw, Upload } from 'lucide-react';
+'use client';
+
+import React, { useState } from 'react';
 import {
-  exportProductsToCsv,
-  normalizeStoreSettings,
-  triggerFileDownload,
-} from '../lib/catalogRepository';
-import { CatalogSnapshot, StoreSettings } from '../types/catalog';
-import { AuthSession } from './LoginView';
-import { ConfirmDialog } from './ui/Primitives';
+  Check,
+  Copy,
+  Download,
+  KeyRound,
+  RotateCcw,
+  Upload,
+} from 'lucide-react';
+import {
+  Button,
+  FieldLabel,
+  SurfaceCard,
+  TextArea,
+  TextInput,
+} from '@/components/ui/Primitives';
+import { compressImageFile, triggerFileDownload } from '@/lib/catalogRepository';
+import type { CatalogState, StoreSettings } from '@/types/catalog';
 
 interface StoreDetailsViewProps {
-  snapshot: CatalogSnapshot;
-  authSession?: AuthSession;
-  onSessionUpdate?: (session: AuthSession) => void;
-  onSaveSettings: (settings: StoreSettings) => void;
-  onRestoreBackup: (backup: CatalogSnapshot) => void;
-  onResetDemo: () => void;
-  onNotifyError: (title: string, description?: string) => void;
-  onNotifySuccess?: (title: string, description?: string) => void;
+  catalog: CatalogState;
+  onSaveStore: (nextStore: StoreSettings) => void;
+  onRestoreCatalogJson: (nextCatalog: CatalogState) => void;
+  onResetToSeed: () => void;
+  onNotify: (msg: string, tone?: 'ok' | 'err') => void;
 }
 
-const CURRENCIES = [
-  { code: 'LKR', symbol: 'LKR ', label: 'LKR — Sri Lankan Rupee' },
-  { code: 'USD', symbol: '$', label: 'USD — US Dollar ($)' },
-  { code: 'EUR', symbol: '€', label: 'EUR — Euro (€)' },
-  { code: 'GBP', symbol: '£', label: 'GBP — British Pound (£)' },
-  { code: 'INR', symbol: '₹', label: 'INR — Indian Rupee (₹)' },
-  { code: 'AED', symbol: 'د.إ', label: 'AED — UAE Dirham' },
-  { code: 'CAD', symbol: 'CA$', label: 'CAD — Canadian Dollar (CA$)' },
-  { code: 'AUD', symbol: 'A$', label: 'AUD — Australian Dollar (A$)' },
-  { code: 'JPY', symbol: '¥', label: 'JPY — Japanese Yen (¥)' },
-];
-
 export function StoreDetailsView({
-  snapshot,
-  authSession,
-  onSessionUpdate,
-  onSaveSettings,
-  onRestoreBackup,
-  onResetDemo,
-  onNotifyError,
-  onNotifySuccess,
+  catalog,
+  onSaveStore,
+  onRestoreCatalogJson,
+  onResetToSeed,
+  onNotify,
 }: StoreDetailsViewProps) {
-  const [form, setForm] = useState<StoreSettings>(snapshot.settings);
-  const [errors, setErrors] = useState<Record<string, string>>({});
-  const [confirmReset, setConfirmReset] = useState(false);
+  const [form, setForm] = useState<StoreSettings>(catalog.store);
+  const [copiedApi, setCopiedApi] = useState(false);
+
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [pwSubmitting, setPwSubmitting] = useState(false);
-  const [pwError, setPwError] = useState<string | null>(null);
-  const [copiedApiUrl, setCopiedApiUrl] = useState(false);
-  const restoreInputRef = useRef<HTMLInputElement | null>(null);
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [updatingPw, setUpdatingPw] = useState(false);
 
-  const catalogApiUrl =
+  const publicApiUrl =
     typeof window !== 'undefined' ? `${window.location.origin}/api/catalog` : '/api/catalog';
 
-  const handleCopyApiUrl = async () => {
-    try {
-      await navigator.clipboard.writeText(catalogApiUrl);
-      setCopiedApiUrl(true);
-      window.setTimeout(() => setCopiedApiUrl(false), 2000);
-    } catch {
-      onNotifyError('Copy failed', 'Select and copy the storefront API URL manually.');
-    }
-  };
+  const fetchSnippet = `const res = await fetch("${publicApiUrl}");
+const { products, categories, collections, store } = await res.json();`;
 
-  useEffect(() => {
-    setForm(snapshot.settings);
-  }, [snapshot.settings]);
+  async function handleLogoUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const dataUrl = await compressImageFile(file, 512, 0.85);
+    setForm((prev) => ({ ...prev, logoUrl: dataUrl }));
+  }
 
-  const isDirty = JSON.stringify(form) !== JSON.stringify(snapshot.settings);
-
-  const handleSubmit = (e: React.FormEvent) => {
+  function handleSave(e: React.FormEvent) {
     e.preventDefault();
-    const nextErrors: Record<string, string> = {};
-    if (!form.storeName.trim()) nextErrors.storeName = 'Store name is required.';
-    if (form.contactEmail.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.contactEmail.trim())) {
-      nextErrors.contactEmail = 'Enter a valid email address.';
-    }
-    if (form.freeShippingThreshold < 0) {
-      nextErrors.freeShippingThreshold = 'Threshold cannot be negative.';
-    }
+    onSaveStore({
+      ...form,
+      updatedAt: new Date().toISOString(),
+    });
+  }
 
-    if (Object.keys(nextErrors).length > 0) {
-      setErrors(nextErrors);
-      return;
+  function handleCopySnippet() {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      navigator.clipboard.writeText(fetchSnippet);
+      setCopiedApi(true);
+      setTimeout(() => setCopiedApi(false), 1800);
     }
+  }
 
-    setErrors({});
-    onSaveSettings(normalizeStoreSettings(form));
-  };
-
-  const handleExportBackup = () => {
+  function handleDownloadBackup() {
     triggerFileDownload(
-      'll-store-catalog-backup.json',
-      JSON.stringify(snapshot, null, 2),
+      `ll-shop-catalog-backup-${new Date().toISOString().slice(0, 10)}.json`,
+      JSON.stringify(catalog, null, 2),
       'application/json'
     );
-  };
+    onNotify('Full catalog backup downloaded.');
+  }
 
-  const handleExportCsv = () => {
-    const csv = exportProductsToCsv(
-      snapshot.products,
-      snapshot.categories,
-      snapshot.collections
-    );
-    triggerFileDownload('ll-store-products.csv', csv, 'text/csv');
-  };
-
-  const handleRestoreFile = async (file: File | undefined) => {
+  function handleRestoreFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
     if (!file) return;
-    try {
-      const text = await file.text();
-      const parsed = JSON.parse(text) as Partial<CatalogSnapshot>;
-      if (
-        !Array.isArray(parsed.products) ||
-        !Array.isArray(parsed.categories) ||
-        !Array.isArray(parsed.collections) ||
-        !parsed.settings
-      ) {
-        onNotifyError(
-          'Invalid backup file',
-          'Upload a JSON backup previously exported from LL-Store Admin.'
-        );
-        return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result || '')) as CatalogState;
+        if (!Array.isArray(parsed.products) || !parsed.store) {
+          onNotify('Invalid catalog backup JSON file.', 'err');
+          return;
+        }
+        onRestoreCatalogJson(parsed);
+      } catch {
+        onNotify('Could not parse JSON backup file.', 'err');
       }
-      onRestoreBackup({
-        version: parsed.version ?? 1,
-        products: parsed.products,
-        categories: parsed.categories,
-        collections: parsed.collections,
-        settings: parsed.settings,
-      });
-    } catch {
-      onNotifyError('Restore failed', 'Could not read the selected JSON backup file.');
-    }
-  };
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  }
 
-  const handlePasswordChange = async (e: React.FormEvent) => {
+  async function handleChangePassword(e: React.FormEvent) {
     e.preventDefault();
-    if (!authSession) return;
-    setPwError(null);
-
-    if (!currentPassword || !newPassword) {
-      setPwError('Enter both your current password and new password.');
+    if (newPassword !== confirmNewPassword) {
+      onNotify('New passwords do not match.', 'err');
       return;
     }
-    if (newPassword.length < 8) {
-      setPwError('New password must be at least 8 characters.');
-      return;
-    }
-    if (newPassword !== confirmPassword) {
-      setPwError('New passwords do not match.');
-      return;
-    }
-
-    setPwSubmitting(true);
+    setUpdatingPw(true);
     try {
       const res = await fetch('/api/auth/change-password', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authSession.token}`,
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ currentPassword, newPassword }),
       });
-      const payload = (await res.json().catch(() => ({}))) as {
-        token?: string;
-        username?: string;
-        expiresAt?: number;
-        source?: 'env' | 'setup';
-        error?: string;
-      };
-      if (!res.ok || !payload.token || !payload.username) {
-        setPwError(payload.error || 'Could not update password.');
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (!res.ok) {
+        onNotify(data.error || 'Failed to update password.', 'err');
         return;
       }
-
       setCurrentPassword('');
       setNewPassword('');
-      setConfirmPassword('');
-      onSessionUpdate?.({
-        token: payload.token,
-        username: payload.username,
-        expiresAt: payload.expiresAt ?? authSession.expiresAt,
-        source: payload.source ?? authSession.source,
-      });
-      onNotifySuccess?.('Password updated', 'Your admin sign-in password has been changed.');
+      setConfirmNewPassword('');
+      onNotify('Admin password updated successfully.');
     } catch {
-      setPwError('Network error while updating password.');
+      onNotify('Network error updating password.', 'err');
     } finally {
-      setPwSubmitting(false);
+      setUpdatingPw(false);
     }
-  };
+  }
 
   return (
-    <div className="space-y-8 max-w-4xl">
+    <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Store Details</h1>
-        <p className="mt-1 text-sm text-slate-500">
-          Update storefront profile information, currency formatting, shipping notices, and local catalog backups
+        <h1 className="font-[family-name:var(--font-display)] text-xl sm:text-2xl font-bold text-slate-900">
+          Store Settings &amp; API
+        </h1>
+        <p className="text-sm text-slate-500 mt-0.5">
+          Manage LL Shop Online shop storefront configuration, Sri Lanka delivery rules, backups, and security.
         </p>
       </div>
 
-      <form onSubmit={handleSubmit} className="space-y-6">
-        {/* Identity */}
-        <section className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
-          <h2 className="text-sm font-semibold text-slate-900">Store Profile</h2>
+      <form onSubmit={handleSave} className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+        <SurfaceCard className="lg:col-span-2 p-5 space-y-4">
+          <h2 className="font-[family-name:var(--font-display)] text-base font-bold text-slate-900">
+            Store Identity &amp; Contact
+          </h2>
+
+          <div className="flex items-center gap-4 pb-2">
+            <img
+              src={form.logoUrl || '/images/ll_shop_logo.jpg'}
+              alt={form.storeName}
+              className="w-16 h-16 rounded-xl object-cover border border-slate-200 bg-white shrink-0"
+            />
+            <div className="flex-1 min-w-0 space-y-2">
+              <FieldLabel htmlFor="store-logo">Brand Logo URL</FieldLabel>
+              <div className="flex gap-2">
+                <TextInput
+                  id="store-logo"
+                  value={form.logoUrl}
+                  onChange={(e) => setForm((p) => ({ ...p, logoUrl: e.target.value }))}
+                />
+                <label className="min-h-[44px] md:min-h-[40px] px-3 inline-flex items-center gap-1.5 border border-slate-200 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer shrink-0">
+                  <Upload className="w-3.5 h-3.5" />
+                  Upload
+                  <input type="file" accept="image/*" className="sr-only" onChange={handleLogoUpload} />
+                </label>
+              </div>
+            </div>
+          </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label htmlFor="store-name" className="block text-xs font-medium text-slate-700 mb-1.5">
-                Store Name <span className="text-[#E40014]">*</span>
-              </label>
-              <input
+              <FieldLabel htmlFor="store-name">Store Name</FieldLabel>
+              <TextInput
                 id="store-name"
-                type="text"
                 value={form.storeName}
-                onChange={(e) => {
-                  setForm((prev) => ({ ...prev, storeName: e.target.value }));
-                  if (errors.storeName) setErrors((prev) => ({ ...prev, storeName: '' }));
-                }}
-                className={`w-full px-3 py-2 text-sm bg-white border rounded-md ${
-                  errors.storeName ? 'border-[#E40014]' : 'border-slate-200'
-                }`}
+                onChange={(e) => setForm((p) => ({ ...p, storeName: e.target.value }))}
+                required
               />
-              {errors.storeName && (
-                <p className="mt-1 text-xs text-[#E40014]">{errors.storeName}</p>
-              )}
             </div>
-
             <div>
-              <label htmlFor="store-currency" className="block text-xs font-medium text-slate-700 mb-1.5">
-                Currency
-              </label>
-              <select
-                id="store-currency"
-                value={form.currencyCode}
-                onChange={(e) => {
-                  const chosen = CURRENCIES.find((c) => c.code === e.target.value);
-                  setForm((prev) => ({
-                    ...prev,
-                    currencyCode: e.target.value,
-                    currencySymbol: chosen?.symbol ?? prev.currencySymbol,
-                  }));
-                }}
-                className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-md cursor-pointer"
-              >
-                {CURRENCIES.map((cur) => (
-                  <option key={cur.code} value={cur.code}>
-                    {cur.label}
-                  </option>
-                ))}
-              </select>
+              <FieldLabel htmlFor="store-url">Storefront URL</FieldLabel>
+              <TextInput
+                id="store-url"
+                value={form.storefrontUrl}
+                onChange={(e) => setForm((p) => ({ ...p, storefrontUrl: e.target.value }))}
+              />
             </div>
           </div>
 
           <div>
-            <label htmlFor="store-tagline" className="block text-xs font-medium text-slate-700 mb-1.5">
-              Tagline
-            </label>
-            <input
+            <FieldLabel htmlFor="store-tagline">Tagline</FieldLabel>
+            <TextInput
               id="store-tagline"
-              type="text"
               value={form.tagline}
-              onChange={(e) => setForm((prev) => ({ ...prev, tagline: e.target.value }))}
-              className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-md"
+              onChange={(e) => setForm((p) => ({ ...p, tagline: e.target.value }))}
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label htmlFor="store-email" className="block text-xs font-medium text-slate-700 mb-1.5">
-                Contact Email
-              </label>
-              <input
-                id="store-email"
-                type="email"
-                value={form.contactEmail}
-                onChange={(e) => {
-                  setForm((prev) => ({ ...prev, contactEmail: e.target.value }));
-                  if (errors.contactEmail) setErrors((prev) => ({ ...prev, contactEmail: '' }));
-                }}
-                className={`w-full px-3 py-2 text-sm bg-white border rounded-md ${
-                  errors.contactEmail ? 'border-[#E40014]' : 'border-slate-200'
-                }`}
-              />
-              {errors.contactEmail && (
-                <p className="mt-1 text-xs text-[#E40014]">{errors.contactEmail}</p>
-              )}
-            </div>
-
-            <div>
-              <label htmlFor="store-phone" className="block text-xs font-medium text-slate-700 mb-1.5">
-                WhatsApp & Support Phone
-              </label>
-              <input
-                id="store-phone"
-                type="text"
-                value={form.contactPhone}
-                onChange={(e) => setForm((prev) => ({ ...prev, contactPhone: e.target.value }))}
-                placeholder="+94 772609586"
-                className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-md"
-              />
-            </div>
-          </div>
-
           <div>
-            <label htmlFor="store-address" className="block text-xs font-medium text-slate-700 mb-1.5">
-              Business Address
-            </label>
-            <input
-              id="store-address"
-              type="text"
-              value={form.address}
-              onChange={(e) => setForm((prev) => ({ ...prev, address: e.target.value }))}
-              className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-md"
-            />
-          </div>
-        </section>
-
-        {/* Shipping & Announcement */}
-        <section className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
-          <h2 className="text-sm font-semibold text-slate-900">Storefront Notice, Delivery & COD</h2>
-
-          <div>
-            <label htmlFor="store-announcement" className="block text-xs font-medium text-slate-700 mb-1.5">
-              Announcement Banner Text
-            </label>
-            <input
+            <FieldLabel htmlFor="store-announcement">Top Announcement Banner</FieldLabel>
+            <TextArea
               id="store-announcement"
-              type="text"
+              rows={2}
               value={form.announcementText}
-              onChange={(e) =>
-                setForm((prev) => ({ ...prev, announcementText: e.target.value }))
-              }
-              placeholder="Free island-wide delivery on orders over LKR 15,000 · Add to cart & order easily on WhatsApp"
-              className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-md"
+              onChange={(e) => setForm((p) => ({ ...p, announcementText: e.target.value }))}
             />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
-              <label htmlFor="store-shipping" className="block text-xs font-medium text-slate-700 mb-1.5">
-                Free Delivery Above ({form.currencyCode})
-              </label>
-              <input
-                id="store-shipping"
-                type="number"
-                min={0}
-                value={form.freeShippingThreshold}
-                onChange={(e) =>
-                  setForm((prev) => ({
-                    ...prev,
-                    freeShippingThreshold: Math.max(0, parseFloat(e.target.value) || 0),
-                  }))
-                }
-                className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-200 rounded-md"
+              <FieldLabel htmlFor="store-email">Support Email</FieldLabel>
+              <TextInput
+                id="store-email"
+                type="email"
+                value={form.supportEmail}
+                onChange={(e) => setForm((p) => ({ ...p, supportEmail: e.target.value }))}
               />
             </div>
-
             <div>
-              <label htmlFor="store-flat-fee" className="block text-xs font-medium text-slate-700 mb-1.5">
-                Flat Delivery Fee ({form.currencyCode})
-              </label>
-              <input
-                id="store-flat-fee"
-                type="number"
-                min={0}
-                value={form.flatShippingFee}
-                onChange={(e) =>
-                  setForm((prev) => ({
-                    ...prev,
-                    flatShippingFee: Math.max(0, parseFloat(e.target.value) || 0),
-                  }))
-                }
-                className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-200 rounded-md"
+              <FieldLabel htmlFor="store-phone">Phone</FieldLabel>
+              <TextInput
+                id="store-phone"
+                value={form.supportPhone}
+                onChange={(e) => setForm((p) => ({ ...p, supportPhone: e.target.value }))}
               />
             </div>
-
             <div>
-              <label htmlFor="store-cod-max" className="block text-xs font-medium text-slate-700 mb-1.5">
-                Cash on Delivery Max ({form.currencyCode})
-              </label>
-              <input
-                id="store-cod-max"
-                type="number"
-                min={0}
-                value={form.codMaxAmount}
-                onChange={(e) =>
-                  setForm((prev) => ({
-                    ...prev,
-                    codMaxAmount: Math.max(0, parseFloat(e.target.value) || 0),
-                  }))
-                }
-                className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-200 rounded-md"
+              <FieldLabel htmlFor="store-whatsapp">WhatsApp Order Number</FieldLabel>
+              <TextInput
+                id="store-whatsapp"
+                value={form.whatsappNumber}
+                onChange={(e) => setForm((p) => ({ ...p, whatsappNumber: e.target.value }))}
               />
             </div>
           </div>
-        </section>
 
-        {/* Social Links */}
-        <section className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
-          <h2 className="text-sm font-semibold text-slate-900">Social & Web Links</h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {(['website', 'instagram', 'facebook', 'twitter'] as const).map((field) => (
-              <div key={field}>
-                <label
-                  htmlFor={`social-${field}`}
-                  className="block text-xs font-medium text-slate-700 mb-1.5 capitalize"
-                >
-                  {field === 'twitter' ? 'X / Twitter' : field}
-                </label>
-                <input
-                  id={`social-${field}`}
-                  type="url"
-                  value={form.socialLinks[field]}
-                  onChange={(e) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      socialLinks: { ...prev.socialLinks, [field]: e.target.value },
-                    }))
-                  }
-                  placeholder="https://"
-                  className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-md placeholder:text-slate-400"
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="sm:col-span-2">
+              <FieldLabel htmlFor="store-address">Address</FieldLabel>
+              <TextInput
+                id="store-address"
+                value={form.address}
+                onChange={(e) => setForm((p) => ({ ...p, address: e.target.value }))}
+              />
+            </div>
+            <div>
+              <FieldLabel htmlFor="store-city">City</FieldLabel>
+              <TextInput
+                id="store-city"
+                value={form.city}
+                onChange={(e) => setForm((p) => ({ ...p, city: e.target.value }))}
+              />
+            </div>
+          </div>
+        </SurfaceCard>
+
+        <SurfaceCard className="p-5 space-y-4 flex flex-col justify-between">
+          <div className="space-y-4">
+            <h2 className="font-[family-name:var(--font-display)] text-base font-bold text-slate-900">
+              Pricing &amp; Sri Lanka Delivery
+            </h2>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <FieldLabel htmlFor="store-currency">Currency</FieldLabel>
+                <TextInput
+                  id="store-currency"
+                  value={form.currency}
+                  onChange={(e) => setForm((p) => ({ ...p, currency: e.target.value }))}
                 />
               </div>
-            ))}
-          </div>
-        </section>
-
-        <div className="flex items-center justify-end gap-3">
-          {isDirty && (
-            <button
-              type="button"
-              onClick={() => {
-                setForm(snapshot.settings);
-                setErrors({});
-              }}
-              className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 cursor-pointer"
-            >
-              Discard
-            </button>
-          )}
-          <button
-            type="submit"
-            disabled={!isDirty}
-            className="px-5 py-2 text-sm font-medium text-white bg-slate-900 rounded-md hover:bg-orange-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
-          >
-            Save Store Details
-          </button>
-        </div>
-      </form>
-
-      {/* Catalog Backup & Export */}
-      <section className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
-        <div>
-          <h2 className="text-sm font-semibold text-slate-900">Catalog Backup & Export</h2>
-          <p className="text-xs text-slate-500 mt-1 leading-relaxed max-w-2xl">
-            Changes sync automatically across your workspace and live storefront API. Export a JSON snapshot or product CSV anytime for offline backups.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5 pt-1">
-          <button
-            type="button"
-            onClick={handleExportBackup}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 cursor-pointer whitespace-nowrap"
-          >
-            <Download size={14} />
-            Export JSON Backup
-          </button>
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 cursor-pointer whitespace-nowrap"
-          >
-            <Download size={14} />
-            Export Products CSV
-          </button>
-          <button
-            type="button"
-            onClick={() => restoreInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 cursor-pointer whitespace-nowrap"
-          >
-            <Upload size={14} />
-            Restore JSON Backup
-          </button>
-          <button
-            type="button"
-            onClick={() => setConfirmReset(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#E40014] bg-white border border-red-200 rounded-md hover:bg-red-50 cursor-pointer whitespace-nowrap"
-          >
-            <RotateCcw size={14} />
-            Reset Starter Catalog
-          </button>
-          <input
-            ref={restoreInputRef}
-            type="file"
-            accept=".json,application/json"
-            className="sr-only"
-            onChange={(e) => {
-              void handleRestoreFile(e.target.files?.[0]);
-              e.target.value = '';
-            }}
-          />
-        </div>
-      </section>
-
-      {/* Storefront API Connection */}
-      <section className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
-        <div className="flex items-start gap-3">
-          <div className="w-9 h-9 rounded-md bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-600 shrink-0">
-            <Globe size={16} />
-          </div>
-          <div>
-            <h2 className="text-sm font-semibold text-slate-900">Storefront API Connection</h2>
-            <p className="text-xs text-slate-500 mt-0.5 leading-relaxed max-w-2xl">
-              Point your live storefront to this read-only JSON endpoint to load active products, categories, visible collections, and store settings automatically on every save.
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-          <input
-            type="text"
-            readOnly
-            value={catalogApiUrl}
-            aria-label="Public storefront catalog endpoint"
-            className="flex-1 px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-200 rounded-md text-slate-800"
-          />
-          <button
-            type="button"
-            onClick={() => void handleCopyApiUrl()}
-            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 cursor-pointer shrink-0"
-          >
-            {copiedApiUrl ? <Check size={14} className="text-emerald-600" /> : <Copy size={14} />}
-            <span>{copiedApiUrl ? 'Copied' : 'Copy Endpoint'}</span>
-          </button>
-        </div>
-
-        <pre className="text-[11px] font-mono bg-slate-900 text-slate-100 rounded-md p-3.5 overflow-x-auto leading-relaxed">
-{`const res = await fetch('${catalogApiUrl}');
-const { products, categories, collections, settings } = await res.json();`}
-        </pre>
-      </section>
-
-      {/* Admin Access & Password */}
-      {authSession && (
-        <section className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
-          <div className="flex items-start gap-3">
-            <div className="w-9 h-9 rounded-md bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-600 shrink-0">
-              <KeyRound size={16} />
+              <div>
+                <FieldLabel htmlFor="store-symbol">Symbol</FieldLabel>
+                <TextInput
+                  id="store-symbol"
+                  value={form.currencySymbol}
+                  onChange={(e) => setForm((p) => ({ ...p, currencySymbol: e.target.value }))}
+                />
+              </div>
             </div>
             <div>
-              <h2 className="text-sm font-semibold text-slate-900">Admin Access</h2>
+              <FieldLabel htmlFor="store-free-ship">Free Delivery Over</FieldLabel>
+              <TextInput
+                id="store-free-ship"
+                type="number"
+                value={form.freeShippingThreshold}
+                onChange={(e) =>
+                  setForm((p) => ({ ...p, freeShippingThreshold: Number(e.target.value) }))
+                }
+                className="font-mono tabular-nums"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <FieldLabel htmlFor="store-flat-ship">Flat Delivery Fee</FieldLabel>
+                <TextInput
+                  id="store-flat-ship"
+                  type="number"
+                  value={form.flatShippingFee}
+                  onChange={(e) =>
+                    setForm((p) => ({ ...p, flatShippingFee: Number(e.target.value) }))
+                  }
+                  className="font-mono tabular-nums"
+                />
+              </div>
+              <div>
+                <FieldLabel htmlFor="store-cod">COD Limit</FieldLabel>
+                <TextInput
+                  id="store-cod"
+                  type="number"
+                  value={form.codMaxLimit}
+                  onChange={(e) => setForm((p) => ({ ...p, codMaxLimit: Number(e.target.value) }))}
+                  className="font-mono tabular-nums"
+                />
+              </div>
+            </div>
+            <div>
+              <FieldLabel htmlFor="store-tax">Tax Rate (%)</FieldLabel>
+              <TextInput
+                id="store-tax"
+                type="number"
+                step="any"
+                value={form.taxRatePercent}
+                onChange={(e) => setForm((p) => ({ ...p, taxRatePercent: Number(e.target.value) }))}
+                className="font-mono tabular-nums"
+              />
+            </div>
+          </div>
+
+          <Button type="submit" className="w-full">
+            Save Store Configuration
+          </Button>
+        </SurfaceCard>
+      </form>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        {/* Storefront API Connection */}
+        <SurfaceCard className="p-5 space-y-4">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h2 className="font-[family-name:var(--font-display)] text-base font-bold text-slate-900">
+                Storefront API Connection
+              </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Signed in as <span className="font-mono text-slate-800">{authSession.username}</span>
-                {authSession.source === 'firebase'
-                  ? ' · Google Sign-In'
-                  : authSession.source === 'env'
-                  ? ' · Managed by server Secrets'
-                  : ' · Managed by in-app setup'}
+                CORS-enabled public endpoint returning active products (cost prices stripped).
+              </p>
+            </div>
+            <Button type="button" variant="secondary" size="sm" onClick={handleCopySnippet}>
+              {copiedApi ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedApi ? 'Copied' : 'Copy Snippet'}
+            </Button>
+          </div>
+          <pre className="p-3.5 rounded-lg bg-slate-950 text-slate-100 text-xs font-mono overflow-x-auto leading-relaxed">
+            {fetchSnippet}
+          </pre>
+
+          <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-2">
+            <Button type="button" variant="secondary" size="sm" onClick={handleDownloadBackup}>
+              <Download className="w-3.5 h-3.5" />
+              Export JSON Backup
+            </Button>
+            <label className="min-h-[38px] md:min-h-[34px] px-3 inline-flex items-center gap-1.5 border border-slate-200 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer">
+              <Upload className="w-3.5 h-3.5" />
+              Restore JSON
+              <input type="file" accept=".json" className="sr-only" onChange={handleRestoreFile} />
+            </label>
+            <Button type="button" variant="ghost" size="sm" onClick={onResetToSeed}>
+              <RotateCcw className="w-3.5 h-3.5" />
+              Reset to Default Seed
+            </Button>
+          </div>
+        </SurfaceCard>
+
+        {/* Admin Password Change */}
+        <SurfaceCard className="p-5 space-y-4">
+          <div className="flex items-center gap-2">
+            <KeyRound className="w-4 h-4 text-slate-500" />
+            <div>
+              <h2 className="font-[family-name:var(--font-display)] text-base font-bold text-slate-900">
+                Admin Access Security
+              </h2>
+              <p className="text-xs text-slate-500">
+                Update your stored administrator password (hashed with scrypt).
               </p>
             </div>
           </div>
 
-          {authSession.source === 'firebase' ? (
-            <p className="text-xs text-slate-600 leading-relaxed bg-slate-50 border border-slate-200 rounded-md px-3.5 py-2.5">
-              Your session is authenticated via Google Sign-In. Every catalog save updates your live store records securely on the server.
-            </p>
-          ) : authSession.source === 'env' ? (
-            <p className="text-xs text-slate-600 leading-relaxed bg-slate-50 border border-slate-200 rounded-md px-3.5 py-2.5">
-              Your admin credentials are controlled by <span className="font-mono text-slate-900">ADMIN_USERNAME</span> and{' '}
-              <span className="font-mono text-slate-900">ADMIN_PASSWORD</span> in{' '}
-              <span className="font-medium text-slate-900">Settings → Secrets</span>. To change or reset the password, update{' '}
-              <span className="font-mono text-slate-900">ADMIN_PASSWORD</span> there.
-            </p>
-          ) : (
-            <form onSubmit={handlePasswordChange} className="space-y-4 pt-1 max-w-md">
+          <form onSubmit={handleChangePassword} className="space-y-3">
+            <div>
+              <FieldLabel htmlFor="pw-current">Current Password</FieldLabel>
+              <TextInput
+                id="pw-current"
+                type="password"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                required
+              />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label
-                  htmlFor="pw-current"
-                  className="block text-xs font-medium text-slate-700 mb-1.5"
-                >
-                  Current Password
-                </label>
-                <input
-                  id="pw-current"
+                <FieldLabel htmlFor="pw-new">New Password</FieldLabel>
+                <TextInput
+                  id="pw-new"
                   type="password"
-                  autoComplete="current-password"
-                  value={currentPassword}
-                  onChange={(e) => {
-                    setCurrentPassword(e.target.value);
-                    if (pwError) setPwError(null);
-                  }}
-                  className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-md"
+                  minLength={8}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  required
                 />
               </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label
-                    htmlFor="pw-new"
-                    className="block text-xs font-medium text-slate-700 mb-1.5"
-                  >
-                    New Password
-                  </label>
-                  <input
-                    id="pw-new"
-                    type="password"
-                    autoComplete="new-password"
-                    value={newPassword}
-                    onChange={(e) => {
-                      setNewPassword(e.target.value);
-                      if (pwError) setPwError(null);
-                    }}
-                    placeholder="8+ characters"
-                    className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-md"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="pw-confirm"
-                    className="block text-xs font-medium text-slate-700 mb-1.5"
-                  >
-                    Confirm New Password
-                  </label>
-                  <input
-                    id="pw-confirm"
-                    type="password"
-                    autoComplete="new-password"
-                    value={confirmPassword}
-                    onChange={(e) => {
-                      setConfirmPassword(e.target.value);
-                      if (pwError) setPwError(null);
-                    }}
-                    className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-md"
-                  />
-                </div>
+              <div>
+                <FieldLabel htmlFor="pw-confirm">Confirm New</FieldLabel>
+                <TextInput
+                  id="pw-confirm"
+                  type="password"
+                  minLength={8}
+                  value={confirmNewPassword}
+                  onChange={(e) => setConfirmNewPassword(e.target.value)}
+                  required
+                />
               </div>
-
-              {pwError && (
-                <p className="text-xs font-medium text-[#E40014]">{pwError}</p>
-              )}
-
-              <button
-                type="submit"
-                disabled={pwSubmitting}
-                className="px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-md hover:bg-orange-700 disabled:opacity-50 transition-colors cursor-pointer"
-              >
-                {pwSubmitting ? 'Updating...' : 'Update Password'}
-              </button>
-            </form>
-          )}
-        </section>
-      )}
-
-      <ConfirmDialog
-        open={confirmReset}
-        title="Reset to starter catalog?"
-        description="This replaces all current products, categories, collections, and store settings in this browser with the original sample items."
-        confirmLabel="Reset Catalog"
-        destructive
-        onCancel={() => setConfirmReset(false)}
-        onConfirm={() => {
-          setConfirmReset(false);
-          onResetDemo();
-        }}
-      />
+            </div>
+            <Button type="submit" variant="secondary" disabled={updatingPw}>
+              {updatingPw ? 'Updating...' : 'Update Password'}
+            </Button>
+          </form>
+        </SurfaceCard>
+      </div>
     </div>
   );
 }

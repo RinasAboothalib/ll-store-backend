@@ -1,25 +1,28 @@
 export type ProductStatus = 'active' | 'draft' | 'archived';
 
+export interface ProductVariant {
+  id: string;
+  name: string;
+  sku: string;
+  price: number;
+  compareAtPrice?: number;
+  stock: number;
+  option1Label?: string;
+  option1Value?: string;
+  option2Label?: string;
+  option2Value?: string;
+}
+
+export interface ProductSpecification {
+  key: string;
+  value: string;
+}
+
 export interface ProductImage {
   id: string;
   url: string;
   alt: string;
-  isPrimary: boolean;
-}
-
-export interface ProductVariant {
-  id: string;
-  name: string;
-  value: string;
-  sku: string;
-  priceOverride?: number;
-  stock: number;
-}
-
-export interface ProductSpec {
-  id: string;
-  label: string;
-  value: string;
+  isPrimary?: boolean;
 }
 
 export interface Product {
@@ -27,22 +30,27 @@ export interface Product {
   title: string;
   slug: string;
   sku: string;
-  brand: string;
+  barcode?: string;
   description: string;
+  shortDescription?: string;
+  categoryId: string;
+  collectionIds: string[];
+  brand?: string;
+  status: ProductStatus;
+  featured: boolean;
   price: number;
   compareAtPrice?: number;
   costPerItem?: number;
   stock: number;
   lowStockThreshold: number;
-  status: ProductStatus;
-  categoryId: string | null;
-  collectionIds: string[];
+  trackInventory: boolean;
+  weightGrams?: number;
   images: ProductImage[];
-  variants: ProductVariant[];
-  specs: ProductSpec[];
   tags: string[];
-  seoTitle: string;
-  seoDescription: string;
+  specifications: ProductSpecification[];
+  variants: ProductVariant[];
+  seoTitle?: string;
+  seoDescription?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -52,58 +60,92 @@ export interface Category {
   name: string;
   slug: string;
   description: string;
-  imageUrl: string;
-  displayOrder: number;
+  imageUrl?: string;
+  sortOrder: number;
+  createdAt: string;
   updatedAt: string;
 }
 
 export interface Collection {
   id: string;
-  name: string;
+  title: string;
   slug: string;
   description: string;
-  coverImageUrl: string;
+  bannerUrl?: string;
   isVisible: boolean;
   productIds: string[];
+  sortOrder: number;
+  createdAt: string;
   updatedAt: string;
 }
 
 export interface StoreSettings {
   storeName: string;
   tagline: string;
-  contactEmail: string;
-  contactPhone: string;
-  currencyCode: string;
-  currencySymbol: string;
+  storefrontUrl: string;
+  logoUrl: string;
+  supportEmail: string;
+  supportPhone: string;
+  whatsappNumber: string;
   address: string;
-  announcementText: string;
+  city: string;
+  country: string;
+  currency: string;
+  currencySymbol: string;
+  taxRatePercent: number;
   freeShippingThreshold: number;
   flatShippingFee: number;
-  codMaxAmount: number;
-  socialLinks: {
-    instagram: string;
-    facebook: string;
-    twitter: string;
-    website: string;
-  };
+  codMaxLimit: number;
+  announcementText: string;
   updatedAt: string;
 }
 
-export interface CatalogSnapshot {
+export interface CatalogState {
   version: number;
   products: Product[];
   categories: Category[];
   collections: Collection[];
-  settings: StoreSettings;
+  store: StoreSettings;
+  lastSyncedAt: string;
 }
 
-export type WorkspaceView = 'overview' | 'products' | 'categories' | 'settings';
+export interface PublicProduct extends Omit<Product, 'costPerItem'> {}
 
-export type ToastKind = 'success' | 'error' | 'info';
+export interface PublicCatalogState {
+  version: number;
+  products: PublicProduct[];
+  categories: Category[];
+  collections: Collection[];
+  store: StoreSettings;
+  lastSyncedAt: string;
+}
 
-export interface ToastMessage {
-  id: string;
-  kind: ToastKind;
+export type AdminTab = 'overview' | 'products' | 'categories' | 'collections' | 'store';
+
+export interface AuthUser {
+  username: string;
+  role: 'admin';
+  source: 'env' | 'database' | 'memory';
+}
+
+export interface AuthStatus {
+  authenticated: boolean;
+  needsSetup: boolean;
+  user: AuthUser | null;
+  hasEnvCredentials: boolean;
+}
+
+export interface BulkImportRow {
   title: string;
+  sku?: string;
+  price: number;
+  compareAtPrice?: number;
+  costPerItem?: number;
+  stock: number;
+  category?: string;
+  brand?: string;
+  status?: ProductStatus;
   description?: string;
+  imageUrl?: string;
+  tags?: string[];
 }

@@ -1,270 +1,193 @@
-import React, { useRef, useState } from 'react';
-import { Download, FileSpreadsheet, Upload, X } from 'lucide-react';
-import {
-  formatMoney,
-  ParsedImportRow,
-  parseProductImportText,
-  triggerFileDownload,
-} from '../lib/catalogRepository';
+'use client';
+
+import React, { useMemo, useState } from 'react';
+import { FileSpreadsheet, Upload } from 'lucide-react';
+import { Button, FieldLabel, ModalDialog, TextArea } from '@/components/ui/Primitives';
+import { generateId, parseProductImportText, slugify } from '@/lib/catalogRepository';
+import type { Category, Product } from '@/types/catalog';
 
 interface BulkImportModalProps {
   open: boolean;
-  existingSkus: Set<string>;
-  currencySymbol: string;
   onClose: () => void;
-  onImport: (rows: ParsedImportRow[]) => void;
+  categories: Category[];
+  currencySymbol: string;
+  onImport: (products: Product[]) => void;
 }
 
-const SAMPLE_CSV = `title,sku,brand,category,price,compareAtPrice,stock,status,tags,description
-"Weatherproof Commuter Roll-Top Pack","NMD-BPK-024","Nomad Goods","Travel & Bags",18400,21500,31,active,"backpack; travel","Water-resistant roll-top commuter backpack with padded laptop compartment."
-"Heavyweight Pima Cotton Essential Tee","CAT-TEE-220","Colombo Atelier","Fashion",4650,5800,94,active,"fashion; cotton; tee","Substantial 220gsm combed Pima cotton jersey with tailored silhouette."`;
+const SAMPLE_CSV = `title,sku,price,compareAtPrice,stock,category,brand,status,tags
+Minimalist Brass Desk Tray,LLS-DESK-020,6500,7900,15,Home & Living,Studio Form,active,desk;brass
+Braided USB-C Studio Cable,LLS-AUD-021,2900,,40,Audio & Tech,LL Acoustic,active,cable;usb-c`;
 
 export function BulkImportModal({
   open,
-  existingSkus,
-  currencySymbol,
   onClose,
+  categories,
+  currencySymbol,
   onImport,
 }: BulkImportModalProps) {
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [dragging, setDragging] = useState(false);
-  const [fileName, setFileName] = useState('');
-  const [rows, setRows] = useState<ParsedImportRow[]>([]);
-  const [parseError, setParseError] = useState<string | null>(null);
+  const [rawText, setRawText] = useState('');
 
-  if (!open) return null;
+  const parsed = useMemo(() => {
+    if (!rawText.trim()) return { rows: [], error: undefined };
+    return parseProductImportText(rawText);
+  }, [rawText]);
 
-  const validRows = rows.filter((r) => !r.error);
-  const errorCount = rows.filter((r) => Boolean(r.error)).length;
+  function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => setRawText(String(reader.result || ''));
+    reader.readAsText(file);
+  }
 
-  const handleFile = async (file: File) => {
-    setParseError(null);
-    setFileName(file.name);
-    try {
-      const text = await file.text();
-      const parsed = parseProductImportText(text, file.name, existingSkus);
-      if (!parsed.length) {
-        setParseError('No product rows were found. Check column headers and try again.');
-        setRows([]);
-        return;
-      }
-      setRows(parsed);
-    } catch {
-      setParseError('Could not parse file. Please upload a valid CSV or JSON product list.');
-      setRows([]);
-    }
-  };
+  function handleConfirmImport() {
+    if (parsed.rows.length === 0) return;
+    const now = new Date().toISOString();
+    const defaultCatId = categories[0]?.id || '';
 
-  const handleDrop = (e: React.DragEvent) => {
-    e.preventDefault();
-    setDragging(false);
-    const file = e.dataTransfer.files?.[0];
-    if (file) void handleFile(file);
-  };
+    const imported: Product[] = parsed.rows.map((row) => {
+      const matchedCat = row.category
+        ? categories.find(
+            (c) =>
+              c.name.toLowerCase() === row.category!.toLowerCase() ||
+              c.slug.toLowerCase() === row.category!.toLowerCase() ||
+              c.id === row.category
+          )
+        : undefined;
 
-  const resetAndClose = () => {
-    setRows([]);
-    setFileName('');
-    setParseError(null);
+      const title = row.title;
+      return {
+        id: generateId('prod'),
+        title,
+        slug: slugify(title),
+        sku: row.sku || `LLS-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+        description: row.description || '',
+        categoryId: matchedCat?.id || defaultCatId,
+        collectionIds: [],
+        brand: row.brand,
+        status: row.status || 'active',
+        featured: false,
+        price: Number.isFinite(row.price) ? row.price : 0,
+        compareAtPrice: row.compareAtPrice,
+        costPerItem: row.costPerItem,
+        stock: Math.max(0, Number(row.stock || 0)),
+        lowStockThreshold: 5,
+        trackInventory: true,
+        images: row.imageUrl
+          ? [{ id: generateId('img'), url: row.imageUrl, alt: title, isPrimary: true }]
+          : [],
+        tags: row.tags || [],
+        specifications: [],
+        variants: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+    });
+
+    onImport(imported);
+    setRawText('');
     onClose();
-  };
+  }
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 px-4 py-6"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="import-modal-title"
-      onClick={resetAndClose}
+    <ModalDialog
+      open={open}
+      onClose={onClose}
+      title="Bulk Import Products (CSV or JSON)"
+      subtitle="Paste CSV rows with headers or a JSON array of products, preview them, then add to your catalog."
+      maxWidth="max-w-3xl"
     >
-      <div
-        className="w-full max-w-3xl max-h-[90vh] flex flex-col bg-white border border-slate-200 rounded-lg overflow-hidden shadow-sm"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
-          <div>
-            <h2 id="import-modal-title" className="text-base font-semibold text-slate-900">
-              Import Products
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Upload a CSV or JSON file to bulk-add products to your catalog
-            </p>
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <label className="min-h-[38px] px-3 inline-flex items-center gap-1.5 border border-slate-200 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer">
+              <Upload className="w-3.5 h-3.5" />
+              Load .CSV / .JSON File
+              <input
+                type="file"
+                accept=".csv,.json,.txt"
+                className="sr-only"
+                onChange={handleFileUpload}
+              />
+            </label>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => setRawText(SAMPLE_CSV)}
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              Insert Sample CSV
+            </Button>
           </div>
-          <button
-            type="button"
-            onClick={resetAndClose}
-            aria-label="Close import modal"
-            className="p-1.5 text-slate-400 hover:text-orange-700 rounded-md hover:bg-slate-100 transition-colors cursor-pointer"
-          >
-            <X size={18} />
-          </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-6 space-y-5">
-          {/* Drop zone */}
-          <div
-            onDragOver={(e) => {
-              e.preventDefault();
-              setDragging(true);
-            }}
-            onDragLeave={() => setDragging(false)}
-            onDrop={handleDrop}
-            className={`border border-dashed rounded-lg px-6 py-8 text-center transition-colors ${
-              dragging ? 'border-slate-900 bg-slate-50' : 'border-slate-300 bg-slate-50/50'
-            }`}
-          >
-            <div className="mx-auto w-10 h-10 rounded-md bg-white border border-slate-200 flex items-center justify-center text-slate-600 mb-3">
-              <Upload size={18} />
-            </div>
-            <p className="text-sm font-medium text-slate-900">
-              {fileName ? fileName : 'Drop a CSV or JSON file here'}
-            </p>
-            <p className="text-xs text-slate-500 mt-1">
-              Expected fields: title, sku, brand, category, price, stock, status, tags, description
-            </p>
-            <div className="mt-4 flex flex-wrap items-center justify-center gap-3">
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-orange-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                Choose File
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  triggerFileDownload('ll-store-sample-products.csv', SAMPLE_CSV, 'text/csv')
-                }
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Download size={13} />
-                Download Sample CSV
-              </button>
-            </div>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".csv,.json,text/csv,application/json"
-              className="sr-only"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) void handleFile(f);
-                e.target.value = '';
-              }}
-            />
+        <div>
+          <FieldLabel htmlFor="bulk-import-input">Paste CSV or JSON Payload</FieldLabel>
+          <TextArea
+            id="bulk-import-input"
+            rows={7}
+            className="font-mono text-xs"
+            placeholder="title,sku,price,stock,category,status&#10;Studio Cable,LLS-001,2500,20,Audio & Tech,active"
+            value={rawText}
+            onChange={(e) => setRawText(e.target.value)}
+          />
+        </div>
+
+        {parsed.error ? (
+          <div className="px-3.5 py-2.5 rounded-lg border border-red-200 bg-red-50 text-xs font-medium text-[#E40014]">
+            {parsed.error}
           </div>
+        ) : null}
 
-          {parseError && (
-            <div className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-[#E40014]">
-              {parseError}
+        {parsed.rows.length > 0 ? (
+          <div className="border border-slate-200 rounded-lg overflow-hidden">
+            <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-700">
+              Preview: {parsed.rows.length} product{parsed.rows.length === 1 ? '' : 's'} ready to import
             </div>
-          )}
-
-          {rows.length > 0 && (
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-                <div className="flex items-center gap-2">
-                  <FileSpreadsheet size={14} className="text-slate-500" />
-                  <span className="font-medium text-slate-900 tabular-nums">
-                    {rows.length} rows parsed
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span className="text-[#009767] tabular-nums">{validRows.length} valid</span>
-                  {errorCount > 0 && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="text-[#E40014] tabular-nums">
-                        {errorCount} skipped
-                      </span>
-                    </>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRows([]);
-                    setFileName('');
-                  }}
-                  className="text-slate-500 hover:text-orange-700 underline underline-offset-4 cursor-pointer"
-                >
-                  Clear preview
-                </button>
-              </div>
-
-              <div className="border border-slate-200 rounded-md overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-medium">
-                      <th className="py-2 px-3">Row</th>
-                      <th className="py-2 px-3">Title</th>
-                      <th className="py-2 px-3">SKU</th>
-                      <th className="py-2 px-3">Category</th>
-                      <th className="py-2 px-3 text-right">Price</th>
-                      <th className="py-2 px-3 text-right">Stock</th>
-                      <th className="py-2 px-3">Check</th>
+            <div className="max-h-48 overflow-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
+                  <tr>
+                    <th className="px-3 py-2 font-semibold">Title</th>
+                    <th className="px-3 py-2 font-semibold">SKU</th>
+                    <th className="px-3 py-2 font-semibold text-right">Price</th>
+                    <th className="px-3 py-2 font-semibold text-right">Stock</th>
+                    <th className="px-3 py-2 font-semibold">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {parsed.rows.map((row, idx) => (
+                    <tr key={`${row.title}-${idx}`}>
+                      <td className="px-3 py-2 font-medium text-slate-900">{row.title}</td>
+                      <td className="px-3 py-2 font-mono text-slate-500">{row.sku || 'Auto'}</td>
+                      <td className="px-3 py-2 text-right font-mono tabular-nums">
+                        {currencySymbol}
+                        {row.price.toLocaleString('en-LK')}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono tabular-nums">{row.stock}</td>
+                      <td className="px-3 py-2 capitalize">{row.status || 'active'}</td>
                     </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {rows.slice(0, 25).map((row) => (
-                      <tr key={row.rowIndex} className={row.error ? 'bg-red-50/40' : ''}>
-                        <td className="py-2 px-3 font-mono text-slate-500 tabular-nums">
-                          {row.rowIndex}
-                        </td>
-                        <td className="py-2 px-3 font-medium text-slate-900 max-w-[180px] truncate">
-                          {row.title || '—'}
-                        </td>
-                        <td className="py-2 px-3 font-mono text-slate-600">{row.sku}</td>
-                        <td className="py-2 px-3 text-slate-600">{row.categoryName || '—'}</td>
-                        <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-900">
-                          {formatMoney(row.price, currencySymbol)}
-                        </td>
-                        <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-700">
-                          {row.stock}
-                        </td>
-                        <td className="py-2 px-3 whitespace-nowrap">
-                          {row.error ? (
-                            <span className="text-[#E40014] font-medium">{row.error}</span>
-                          ) : row.warning ? (
-                            <span className="text-[#D97706] font-medium">{row.warning}</span>
-                          ) : (
-                            <span className="text-[#009767] font-medium">Ready</span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              {rows.length > 25 && (
-                <p className="text-xs text-slate-500">
-                  Showing first 25 of {rows.length} parsed rows.
-                </p>
-              )}
+                  ))}
+                </tbody>
+              </table>
             </div>
-          )}
-        </div>
+          </div>
+        ) : null}
 
-        <div className="flex items-center justify-end gap-3 px-6 py-4 border-t border-slate-200 bg-slate-50/50">
-          <button
-            type="button"
-            onClick={resetAndClose}
-            className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors cursor-pointer"
-          >
+        <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+          <Button type="button" variant="secondary" onClick={onClose}>
             Cancel
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
-            disabled={validRows.length === 0}
-            onClick={() => {
-              onImport(validRows);
-              resetAndClose();
-            }}
-            className="px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-md hover:bg-orange-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+            disabled={parsed.rows.length === 0}
+            onClick={handleConfirmImport}
           >
-            Import {validRows.length > 0 ? `${validRows.length} Products` : 'Products'}
-          </button>
+            Import {parsed.rows.length > 0 ? parsed.rows.length : ''} Products
+          </Button>
         </div>
       </div>
-    </div>
+    </ModalDialog>
   );
 }
